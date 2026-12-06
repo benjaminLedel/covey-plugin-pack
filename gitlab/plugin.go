@@ -29,6 +29,9 @@ func init() {
 		Category:    target.CategoryCode,
 		Scopes:      []string{"read", "write", "comment", "merge"},
 		System:      System{},
+		// Automatic access provisioning: the group the agents' group access
+		// tokens are created in (secret gitlab_provisioner_group).
+		ProvisionParams: []string{"group"},
 		SetupDoc: `1. Create a bot user of its own in GitLab (covey-bot, say), add it to the
    target projects and, as that user, generate an access token with the
    scope "api". Role: reporter suffices for reading/commenting; if the agent
@@ -89,6 +92,19 @@ func init() {
     issue of ONE project: nur-wenn: gitlab:issues:project:<group/project>.
    Optional project filter (applies to list_issues/list_projects):
    COVEY_GITLAB_INTAKE_PROJECTS="group/support"   (empty = all)
+
+Automatic alternative to steps 1 and 2 (optional): with "Automatic access
+provisioning" switched on in the organization's administration, covey
+creates each agent's own group access token when the agent is hired and
+revokes it when the agent is deleted. Store once, as organization secrets:
+   gitlab_url                = https://gitlab.example.com
+   gitlab_provisioner_token  = a token that may manage the group's access
+                               tokens (an Owner of the group, scope api)
+   gitlab_provisioner_group  = the group path or id (e.g. acme/agents)
+The token is named covey-<agent-slug>, gets Reporter for an agent with
+scope read only and Developer for write/comment — never more; an agent
+that is to merge into protected branches still needs Maintainer granted
+by hand. An agent with its own gitlab_token is left alone.
 
 Details: docs/ops-gitlab.md in the repository.`,
 	})
