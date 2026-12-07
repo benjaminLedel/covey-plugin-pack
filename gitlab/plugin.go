@@ -98,8 +98,12 @@ provisioning" switched on in the organization's administration, covey
 creates each agent's own group access token when the agent is hired and
 revokes it when the agent is deleted. Store once, as organization secrets:
    gitlab_url                = https://gitlab.example.com
-   gitlab_provisioner_token  = a token that may manage the group's access
-                               tokens (an Owner of the group, scope api)
+   gitlab_provisioner_token  = a personal access token (scope api) of a
+                               user who is Owner of the group. Not a
+                               group or project access token: GitLab
+                               refuses to let those create access tokens
+                               ("User does not have permission to create
+                               group access token"), whatever their role
    gitlab_provisioner_group  = the group path or id (e.g. acme/agents)
 The token is named covey-<agent-slug>, gets Reporter for an agent with
 scope read only and Developer for write/comment — never more; an agent
