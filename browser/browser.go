@@ -64,6 +64,18 @@ type manager struct {
 	// die Sitzung und nicht an die einzelne Aktion: ein Szenario wird einmal
 	// durchlaufen, und was dabei gefunden wird, gilt für diese Breite.
 	sicht Sicht
+	// emu is the rest of what the page is told about its user (dark mode,
+	// language, …); like sicht it belongs to the session.
+	emu Emulation
+	// baseUA is the browser's own user agent, read once per start before any
+	// override, so a mobile window can say "Android" and a desktop one can go
+	// back to what it was.
+	baseUA string
+	// baseLang is the browser's own language list ("en-US,en"), to go back
+	// to when a locale emulation ends.
+	baseLang string
+	// log collects console errors and failed requests until the agent asks.
+	log pageLog
 }
 
 // Sicht ist eine Fenstergröße samt der Angaben, die aus einem schmalen Fenster
@@ -85,11 +97,20 @@ type Sicht struct {
 // Voreinstellungen: benannte Größen, damit zwei Läufe desselben Szenarios
 // vergleichbar sind. Rohe Zahlen sind daneben erlaubt — aber ein Bericht, in
 // dem „phone" steht, sagt mehr als einer mit 390.
+//
+// They span the aspect ratios a page meets: the narrowest phone still sold
+// (320 px), a current phone upright and on its side, a tablet both ways, a
+// small laptop, a desktop, a full-HD and an ultrawide screen.
 var sichten = map[string]Sicht{
-	"phone":   {Breite: 390, Hoehe: 844, Skala: 3, Mobil: true, Name: "phone"},
-	"tablet":  {Breite: 820, Hoehe: 1180, Skala: 2, Mobil: true, Name: "tablet"},
-	"desktop": {Breite: 1440, Hoehe: 900, Name: "desktop"},
-	"wide":    {Breite: 1920, Hoehe: 1080, Name: "wide"},
+	"phone-small":      {Breite: 320, Hoehe: 568, Skala: 2, Mobil: true, Name: "phone-small"},
+	"phone":            {Breite: 390, Hoehe: 844, Skala: 3, Mobil: true, Name: "phone"},
+	"phone-landscape":  {Breite: 844, Hoehe: 390, Skala: 3, Mobil: true, Name: "phone-landscape"},
+	"tablet":           {Breite: 820, Hoehe: 1180, Skala: 2, Mobil: true, Name: "tablet"},
+	"tablet-landscape": {Breite: 1180, Hoehe: 820, Skala: 2, Mobil: true, Name: "tablet-landscape"},
+	"laptop":           {Breite: 1366, Hoehe: 768, Name: "laptop"},
+	"desktop":          {Breite: 1440, Hoehe: 900, Name: "desktop"},
+	"wide":             {Breite: 1920, Hoehe: 1080, Name: "wide"},
+	"ultrawide":        {Breite: 2560, Hoehe: 1080, Name: "ultrawide"},
 }
 
 // standardSicht ist die Größe, in der ohne Zutun gerendert wird — dieselbe, die
@@ -179,9 +200,37 @@ func (m *manager) ensureLocked() (context.Context, error) {
 			continue
 		}
 		m.allocCancel, m.browserCtx, m.browserCancel = allocCancel, browserCtx, browserCancel
+		m.afterStartLocked()
 		return m.browserCtx, nil
 	}
 	return nil, fmt.Errorf("chromium start failed twice (is chromium installed in the sandbox image?): %w", fehler)
+}
+
+// afterStartLocked prepares a browser that has just started (mu is held): it
+// reads the browser's own user agent, starts collecting console and network
+// problems, and — after a restart in the middle of a session — puts the window
+// size and the emulation back, which a new browser does not know.
+//
+// None of it is fatal. A browser that cannot do these things can still
+// navigate and click; the agent then gets the desktop user agent and no
+// problem list, and the error of the next emulating action says why.
+func (m *manager) afterStartLocked() {
+	ctx, cancel := context.WithTimeout(m.browserCtx, actionTimeout())
+	defer cancel()
+	if ua, err := chromedp.Run(ctx, chromedp.Evaluate[string]("navigator.userAgent")); err == nil {
+		m.baseUA = ua
+	}
+	if langs, err := chromedp.Run(ctx, chromedp.Evaluate[string]("navigator.languages.join(',')")); err == nil {
+		m.baseLang = langs
+	}
+	_ = m.log.watch(m.browserCtx)
+	if (m.sicht != Sicht{} && m.sicht != standardSicht()) || !m.emu.isZero() {
+		s := m.sicht
+		if s.Breite == 0 {
+			s = standardSicht()
+		}
+		_, _ = chromedp.Run(ctx, m.applyAction(s, m.emu))
+	}
 }
 
 // run runs one chromedp action serialized and returns its value. A function
@@ -233,8 +282,7 @@ func (m *manager) setzeSicht(s Sicht) error {
 	if s.Skala <= 0 {
 		s.Skala = 1
 	}
-	if err := m.do(chromedp.EmulateViewport(s.Breite, s.Hoehe,
-		chromedp.EmulateScale(s.Skala))); err != nil {
+	if err := m.do(m.applyAction(s, m.aktuelleEmulation())); err != nil {
 		return err
 	}
 	m.mu.Lock()

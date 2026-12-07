@@ -30,17 +30,17 @@ func init() {
 		},
 		Name:          "browser",
 		Label:         "Browser (headless Chrome)",
-		Description:   "A full headless Chrome as the universal adapter for web applications without a plugin of their own: open pages (navigate), read visible text/DOM (content), write screenshots into the sandbox (screenshot), click (click), type (type) and change the window size (viewport: phone/tablet/desktop/wide or your own numbers — that is what makes responsive behaviour testable). Runs locally in the daemon (chromedp/DevTools protocol), needs no secrets. Which pages are reachable is gated by the egress allowlist.",
+		Description:   "A full headless Chrome as the universal adapter for web applications without a plugin of their own: open pages (navigate), read visible text/DOM (content), write screenshots into the sandbox (screenshot), click, type, scroll, press keys, hover and choose from a <select>; change the window size (viewport: phones, tablets upright and on their side, laptop to ultrawide, or your own numbers — phones and tablets as real mobile devices with touch and a mobile user agent) and what the page is told about its user (emulate: dark mode, reduced motion, contrast, colour vision deficiency, language, time zone); read the console errors and failed requests the page produced (console). That is what makes a web application testable across devices. Runs locally in the daemon (chromedp/DevTools protocol), needs no secrets. Which pages are reachable is gated by the egress allowlist.",
 		Kind:          "builtin",
 		Category:      target.CategoryWeb,
-		Scopes:        []string{"navigate", "content", "screenshot", "click", "type", "viewport"},
+		Scopes:        []string{"navigate", "content", "screenshot", "click", "type", "viewport", "scroll", "press", "hover", "select", "emulate", "console"},
 		System:        System{},
 		NoCredentials: true,
 		SetupDoc: `1. Activate the plugin here — no secrets are needed, everything runs locally
    in the sandbox (nothing on the control plane).
 
 2. Enable it in the agent's ACCESS.md:
-   - system: browser scope: navigate,content,screenshot,click,type,viewport
+   - system: browser scope: navigate,content,screenshot,click,type,viewport,scroll,press,hover,select,emulate,console
 
 3. Egress is decisive: the browser is the most powerful egress tool. Every
    host the agent may call must be on the org's egress allowlist — otherwise
@@ -86,6 +86,15 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 		Height int64   `json:"height"`
 		Scale  float64 `json:"scale"`
 		Mobile *bool   `json:"mobile"`
+		// screenshot: device pixels instead of CSS pixels.
+		Hires bool `json:"hires"`
+		// scroll: a distance in CSS pixels (negative = up) or an edge.
+		By   int64  `json:"by"`
+		Edge string `json:"edge"`
+		// press: a key such as "Enter" or "Shift+Tab".
+		Key string `json:"key"`
+		// select: the value or the visible label of the option.
+		Option string `json:"option"`
 	}
 	if len(params) > 0 {
 		if err := json.Unmarshal(params, &in); err != nil {
@@ -109,6 +118,7 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 		if err != nil {
 			return nil, err
 		}
+		before := super.log.count()
 		page, err := run(super, func(ctx context.Context, t *chromedp.Target) (map[string]any, error) {
 			if _, err := chromedp.Navigate(u)(ctx, t); err != nil {
 				return nil, err
@@ -126,6 +136,7 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 		if err != nil {
 			return nil, fmt.Errorf("navigate %q: %w", u, err)
 		}
+		noteProblems(page, before)
 		return page, nil
 
 	case "content":
@@ -182,11 +193,8 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 				return nil, fmt.Errorf("highlight %q: %w", hl, err)
 			}
 		}
-		shot := chromedp.CaptureScreenshot()
-		if in.Full {
-			shot = chromedp.FullScreenshot(90)
-		}
-		buf, err := run(super, shot)
+		sh, err := run(super, capture(in.Full, in.Hires, super.aktuelleSicht().Skala))
+		buf := sh.data
 		if err != nil {
 			return nil, fmt.Errorf("screenshot: %w", err)
 		}
@@ -207,8 +215,22 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 		// der es entstand, belegt „es ist kaputt" und nicht „es ist bei 390 px
 		// kaputt" — und genau der Unterschied entscheidet, ob jemand den
 		// Befund nachstellen kann.
-		return map[string]any{"path": local, "size": len(buf), "viewport": super.aktuelleSicht(),
-			"hint": "the screenshot is local — read it directly to see the page."}, nil
+		out := map[string]any{"path": local, "size": len(buf), "viewport": super.aktuelleSicht(),
+			"hint": "the screenshot is local — read it directly to see the page."}
+		if dim := imageSize(buf); dim != "" {
+			out["image"] = dim
+		}
+		if e := super.aktuelleEmulation(); !e.isZero() {
+			out["emulation"] = e
+		}
+		// A page wider than a phone's screen is shrunk to fit — text too small
+		// to read, buttons too small to hit. That is a defect, and the picture
+		// alone does not say so.
+		if sh.zoom < 0.98 {
+			out["zoomed_out"] = fmt.Sprintf("the page is wider than the screen: %.0f px of content on a %d px screen, shown at %.0f%% — something overflows horizontally",
+				sh.contentWidth, super.aktuelleSicht().Breite, sh.zoom*100)
+		}
+		return out, nil
 
 	case "click":
 		sel := strings.TrimSpace(in.Selector)
@@ -219,10 +241,11 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 		if err != nil {
 			return nil, fmt.Errorf("click %q: %w", sel, err)
 		}
+		before := super.log.count()
 		if err := super.do(chromedp.Click(chromedp.CSS(eff), chromedp.NodeVisible)); err != nil {
 			return nil, fmt.Errorf("click %q: %w", sel, err)
 		}
-		return map[string]any{"clicked": sel}, nil
+		return noteProblems(map[string]any{"clicked": sel}, before), nil
 
 	case "type":
 		sel := strings.TrimSpace(in.Selector)
@@ -238,9 +261,83 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 		}
 		return map[string]any{"typed": sel}, nil
 
+	case "scroll":
+		out, err := scroll(in.Selector, in.By, in.Edge)
+		if err != nil {
+			return nil, fmt.Errorf("scroll: %w", err)
+		}
+		return out, nil
+
+	case "press":
+		before := super.log.count()
+		if err := press(in.Selector, in.Key); err != nil {
+			return nil, fmt.Errorf("press %q: %w", in.Key, err)
+		}
+		return noteProblems(map[string]any{"pressed": in.Key}, before), nil
+
+	case "hover":
+		if strings.TrimSpace(in.Selector) == "" {
+			return nil, fmt.Errorf("selector missing")
+		}
+		if err := hover(in.Selector); err != nil {
+			return nil, fmt.Errorf("hover %q: %w", in.Selector, err)
+		}
+		return map[string]any{"hovered": in.Selector}, nil
+
+	case "select":
+		if strings.TrimSpace(in.Selector) == "" {
+			return nil, fmt.Errorf("selector missing")
+		}
+		before := super.log.count()
+		out, err := choose(in.Selector, in.Option)
+		if err != nil {
+			return nil, fmt.Errorf("select in %q: %w", in.Selector, err)
+		}
+		return noteProblems(out, before), nil
+
+	case "emulate":
+		var ep emulationParams
+		if len(params) > 0 {
+			if err := json.Unmarshal(params, &ep); err != nil {
+				return nil, fmt.Errorf("params: %w", err)
+			}
+		}
+		e, err := mergeEmulation(super.aktuelleEmulation(), ep)
+		if err != nil {
+			return nil, err
+		}
+		if err := super.setzeEmulation(e); err != nil {
+			return nil, fmt.Errorf("emulate: %w", err)
+		}
+		return map[string]any{"emulation": e, "viewport": super.aktuelleSicht()}, nil
+
+	case "console":
+		items, dropped := super.log.drain()
+		out := map[string]any{"problems": items, "count": len(items)}
+		if items == nil {
+			out["problems"] = []Problem{}
+		}
+		if dropped > 0 {
+			out["dropped"] = dropped
+			out["hint"] = fmt.Sprintf("%d older entries were dropped; only the last %d are kept between two console calls.", dropped, pageLogMax)
+		}
+		return out, nil
+
 	default:
 		return nil, fmt.Errorf("unknown action %q", strings.TrimSpace(action))
 	}
+}
+
+// noteProblems adds to an action's result how many console errors and failed
+// requests arrived while it ran, so the agent notices them without asking
+// after every step. Events arrive asynchronously, so a late one shows up in
+// the next action or in console.
+func noteProblems(out map[string]any, before int) map[string]any {
+	if n := super.log.count() - before; n > 0 {
+		out["new_problems"] = n
+		out["problems_hint"] = "the page reported errors — console lists them"
+	}
+	return out
 }
 
 // hitAttr marks the resolved :has-text hit in the DOM so that chromedp can
@@ -414,20 +511,37 @@ func (System) PromptDoc() string {
    writes a PNG into your sandbox (default: browser/shot-N.png) and returns the path — then read the file
    to see the page; full=true takes the whole scrollable page instead of just the visible area; highlight
    frames the matched element in red (with an optional label as a caption) — that is how you mark visually WHERE a
-   defect sits,
+   defect sits. The picture is in CSS pixels (a phone is 390 px wide, not 1170); "hires":true keeps the device
+   pixels for the one picture where a detail matters — it costs up to nine times as much to read,
    click {"selector":"CSS selector"} clicks the element,
    type {"selector":"CSS selector","text":"…"} types text into a field,
-   viewport {"preset":"phone|tablet|desktop|wide"} or {"width":390,"height":844,"mobile":true,"scale":3}
-   changes the window size and keeps it for the session — that is how you test responsive behaviour: walk the
-   scenario once per width instead of reporting everything at one size. screenshot takes the same parameters
-   for a SINGLE picture (afterwards the session stands where it stood), and every screenshot result names the
-   size it was taken at: a finding without its width cannot be reproduced.
+   scroll {"by":600} scrolls the page (negative = up; without anything: most of a screen down), {"edge":"top|bottom"}
+   jumps to an end, {"selector":"…"} brings an element into view, {"selector":"…","by":400} scrolls INSIDE a
+   scrollable element (a list, a dialog); the result says the position and whether the end is reached,
+   press {"key":"Enter|Tab|Escape|ArrowDown|…|Shift+Tab|Ctrl+a","selector":"(optional: focus this first)"} presses a key,
+   hover {"selector":"…"} moves the mouse onto an element (menus and tooltips that only open on hover),
+   select {"selector":"select#country","option":"value or visible label"} chooses in a native <select> (a drop-down
+   built from divs: click it open and click the option),
+   viewport {"preset":"phone-small|phone|phone-landscape|tablet|tablet-landscape|laptop|desktop|wide|ultrawide"}
+   or {"width":390,"height":844,"mobile":true,"scale":3} changes the window size and keeps it for the session — that
+   is how you test responsive behaviour: walk the scenario once per size instead of reporting everything at one.
+   Phones and tablets are real mobile devices: touch, a mobile user agent, and <meta name="viewport"> is honoured.
+   screenshot takes the same parameters for a SINGLE picture (afterwards the session stands where it stood), and every
+   screenshot result names the size it was taken at: a finding without its size cannot be reproduced,
+   emulate {"color_scheme":"dark|light","reduced_motion":true,"contrast":"more|less","vision":"deuteranopia|protanopia|
+   tritanopia|achromatopsia|blurredVision|reducedContrast","locale":"de-DE","timezone":"Europe/Berlin"} changes what the
+   page is told about its user, for the rest of the session; a field you leave out stays, "" turns it off,
+   {"reset":true} clears all. Screenshots name the emulation they were taken under,
+   console {} lists what the page reported since the last call and forgets it: console errors and warnings,
+   uncaught exceptions, failed requests and responses with an error status. navigate, click, press and select say
+   "new_problems" when such entries arrived while they ran — look at them: many defects show there first.
    Selectors: plain CSS plus the extension :has-text("…") — it matches the innermost visible
    hit whose text contains the string (e.g. button:has-text("Sign in"), a:has-text("Next")).
-   Useful when a button has no stable id/class. Works in click, type and content.
-   How to work: navigate first, then orient yourself with content OR screenshot, then click/type deliberately. For
-   visual pages (dashboards, canvas) screenshot + read; for text extraction content with a fitting
-   selector. WAITING: the browser has no webhook — do NOT use the blocked status; end your run with done.
+   Useful when a button has no stable id/class. Works in click, type, content, scroll, press, hover and select.
+   How to work: navigate first, then orient yourself with content OR screenshot, then act deliberately. Check with
+   content where text decides; take a screenshot where the look decides, not after every step. For
+   visual pages (dashboards, canvas) screenshot + read. WAITING: the browser has no webhook — do NOT use the
+   blocked status; end your run with done.
    Reachability: pages only load when their host is on the egress allowlist — if a navigation
    fails, that is often the cause.`
 }
