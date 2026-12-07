@@ -308,8 +308,10 @@ func TestBrowserRendertInDerGesetztenGroesse(t *testing.T) {
 	t.Cleanup(super.shutdown)
 
 	// Die Seite schreibt ihre eigene Breite hin — so misst der Test, was der
-	// Browser wirklich rendert, statt zu glauben, was er gesetzt hat.
-	seite := `<!doctype html><html><head><title>Breite</title></head><body>
+	// Browser wirklich rendert, statt zu glauben, was er gesetzt hat. Ohne
+	// <meta name="viewport"> legt ein Telefon die Seite 980 px breit an und
+	// zoomt sie heraus; die Meta-Angabe macht sie so breit wie den Bildschirm.
+	seite := `<!doctype html><html><head><title>Breite</title><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>
 <div id="w"></div>
 <script>document.getElementById('w').innerText = 'BREITE=' + document.documentElement.clientWidth;</script>
 </body></html>`

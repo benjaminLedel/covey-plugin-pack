@@ -128,12 +128,12 @@ func userAgentFor(base string, s Sicht) (string, *emulation.UserAgentMetadata) {
 		version = m[1]
 	}
 	major := strings.SplitN(version, ".", 2)[0]
-	model, mobileToken, factor := "Pixel 8", " Mobile", "Mobile"
+	model, mobileMark, factor := "Pixel 8", " Mobile", "Mobile"
 	if min(s.Breite, s.Hoehe) >= 600 {
-		model, mobileToken, factor = "Pixel Tablet", "", "Tablet"
+		model, mobileMark, factor = "Pixel Tablet", "", "Tablet"
 	}
 	ua := fmt.Sprintf("Mozilla/5.0 (Linux; Android 14; %s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s%s Safari/537.36",
-		model, version, mobileToken)
+		model, version, mobileMark)
 	meta := &emulation.UserAgentMetadata{
 		Brands: []*emulation.UserAgentBrandVersion{
 			{Brand: "Chromium", Version: major},
@@ -142,7 +142,7 @@ func userAgentFor(base string, s Sicht) (string, *emulation.UserAgentMetadata) {
 		Platform:        "Android",
 		PlatformVersion: "14.0.0",
 		Model:           model,
-		Mobile:          mobileToken != "",
+		Mobile:          mobileMark != "",
 		FormFactors:     []string{factor},
 	}
 	return ua, meta
