@@ -3988,3 +3988,121 @@ func TestWorkSignatureKeepsItsTextAndReadsBackAsItems(t *testing.T) {
 		t.Fatalf("items read back as %v, %v", items, ok)
 	}
 }
+
+// TestHasWorkKindAssignedMRs checks the handoff gate (nur-wenn:
+// gitlab:mrs:assigned and gitlab:inbox): a merge request a colleague assigns
+// to the bot is work until the bot has answered, while a merge request the bot
+// opened itself is left to the author gate.
+func TestHasWorkKindAssignedMRs(t *testing.T) {
+	var assigned []MergeRequest
+	var issues []Issue
+	var notes []Note
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v4/user":
+			json.NewEncoder(w).Encode(User{ID: 22, Username: "owner-bot"})
+		case r.URL.Path == "/api/v4/merge_requests":
+			if r.URL.Query().Get("scope") != "assigned_to_me" {
+				t.Errorf("the handoff gate must query scope=assigned_to_me: %s", r.URL.RawQuery)
+			}
+			json.NewEncoder(w).Encode(assigned)
+		case r.URL.Path == "/api/v4/issues":
+			json.NewEncoder(w).Encode(issues)
+		case strings.HasSuffix(r.URL.Path, "/notes"):
+			serveNotes(w, r, notes)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	sys := System{}
+	cred := target.Credential{BaseURL: srv.URL, Token: "t"}
+	ctx := context.Background()
+	user := func(name string) struct {
+		Username string `json:"username"`
+	} {
+		return struct {
+			Username string `json:"username"`
+		}{Username: name}
+	}
+	handed := MergeRequest{IID: 2, ProjectID: 15, Author: user("dev-bot")}
+	handed.References.Full = "gruppe/app!2"
+	own := MergeRequest{IID: 3, ProjectID: 15, Author: user("owner-bot")}
+	own.References.Full = "gruppe/app!3"
+
+	check := func(kind string, want bool) {
+		t.Helper()
+		has, err := sys.HasWorkKind(ctx, cred, kind)
+		if err != nil || has != want {
+			t.Fatalf("HasWorkKind(%s) = %v, %v; expected %v", kind, has, err, want)
+		}
+	}
+
+	check("mrs:assigned", false)
+	// A fresh handoff without a word is work: the assignment is the request.
+	assigned, notes = []MergeRequest{handed}, nil
+	check("mrs:assigned", true)
+	check("inbox", true)
+	// The bot has answered → rests until something new happens.
+	notes = []Note{{ID: 5, Body: "Geprüft, gemergt", Author: user("owner-bot")}}
+	check("mrs:assigned", false)
+	// The colleague answers → work again.
+	notes = append(notes, Note{ID: 6, Body: "Konflikt gelöst", Author: user("dev-bot")})
+	check("mrs:assigned", true)
+	// Its own merge request is the author gate's business.
+	assigned, notes = []MergeRequest{own}, nil
+	check("mrs:assigned", false)
+	check("inbox", false)
+	// inbox still sees assigned issues.
+	i := Issue{IID: 9, ProjectID: 15}
+	i.References.Full = "gruppe/app#9"
+	issues = []Issue{i}
+	check("inbox", true)
+}
+
+// TestHasWorkKindMRConflict checks that the author gate (nur-wenn: gitlab:mr)
+// wakes the author of a merge request that is in conflict with its target
+// branch even before anyone has commented — nobody else will rebase it.
+func TestHasWorkKindMRConflict(t *testing.T) {
+	var mine []MergeRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v4/merge_requests":
+			json.NewEncoder(w).Encode(mine)
+		case strings.HasSuffix(r.URL.Path, "/notes"):
+			serveNotes(w, r, nil)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	sys := System{}
+	cred := target.Credential{BaseURL: srv.URL, Token: "t"}
+	ctx := context.Background()
+	mr := MergeRequest{IID: 2, ProjectID: 15}
+	mr.References.Full = "gruppe/app!2"
+
+	mine = []MergeRequest{mr}
+	if has, err := sys.HasWorkKind(ctx, cred, "mr"); err != nil || has {
+		t.Fatalf("a fresh mergeable MR without comments is no work: has=%v err=%v", has, err)
+	}
+	mr.DetailedMergeStatus = "conflict"
+	mine = []MergeRequest{mr}
+	has, sig, err := sys.HasWorkSigned(ctx, cred, "mr")
+	if err != nil || !has {
+		t.Fatalf("an MR in conflict must wake its author: has=%v err=%v", has, err)
+	}
+	mr.DetailedMergeStatus, mr.HasConflicts = "mergeable", true
+	mine = []MergeRequest{mr}
+	if has, err := sys.HasWorkKind(ctx, cred, "mr"); err != nil || !has {
+		t.Fatalf("has_conflicts alone must count too: has=%v err=%v", has, err)
+	}
+	mr.DetailedMergeStatus, mr.HasConflicts = "mergeable", false
+	mine = []MergeRequest{mr}
+	_, sig2, _ := sys.HasWorkSigned(ctx, cred, "mr")
+	if sig2 == sig {
+		t.Fatal("resolving the conflict must change the signature")
+	}
+}

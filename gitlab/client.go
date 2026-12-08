@@ -837,6 +837,11 @@ type MergeRequest struct {
 	References struct {
 		Full string `json:"full"`
 	} `json:"references"`
+	// HasConflicts and DetailedMergeStatus come with the list answer, so the
+	// author gate can tell a merge request that has fallen behind its target
+	// branch without a request per merge request.
+	HasConflicts        bool   `json:"has_conflicts"`
+	DetailedMergeStatus string `json:"detailed_merge_status"`
 }
 
 // ListMergeRequests — GET /projects/{id}/merge_requests. state is "opened",
@@ -880,6 +885,19 @@ func (c *Client) ListMyOpenMergeRequests(ctx context.Context) ([]MergeRequest, e
 	var out []MergeRequest
 	err := c.do(ctx, http.MethodGet,
 		"/merge_requests?scope=created_by_me&state=opened&order_by=updated_at&per_page=50", nil, &out)
+	return out, err
+}
+
+// ListAssignedMergeRequests — GET /merge_requests?scope=assigned_to_me&state=opened:
+// the open merge requests assigned to the token's bot user, across projects.
+// That is how a colleague hands a merge request over ("please check and
+// merge"), and without this query the handoff reaches nobody: the assignee's
+// issue gate does not see merge requests, and its author gate only sees the
+// ones it opened itself.
+func (c *Client) ListAssignedMergeRequests(ctx context.Context) ([]MergeRequest, error) {
+	var out []MergeRequest
+	err := c.do(ctx, http.MethodGet,
+		"/merge_requests?scope=assigned_to_me&state=opened&order_by=updated_at&per_page=50", nil, &out)
 	return out, err
 }
 
