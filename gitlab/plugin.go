@@ -85,6 +85,12 @@ func init() {
     assigned=true), use nur-wenn: gitlab:issues:assigned. Then only an open issue
     assigned to you wakes you — otherwise every open issue of someone else's
     in the scope would start your agent needlessly in every interval.
+    Colleagues hand you MERGE REQUESTS too (assigned to you: "please check
+    and merge")? Use nur-wenn: gitlab:inbox — assigned issues and assigned
+    merge requests in one gate; gitlab:mrs:assigned covers the merge
+    requests alone. Your own merge requests also wake you under
+    nur-wenn: gitlab:mr when they are in conflict with the target branch:
+    bring them up to date without waiting for a review.
     Looking after a PERSON's issues instead (your manager's, say)? Use
     nur-wenn: gitlab:issues:assignee:<username>, or narrowed to one project
     nur-wenn: gitlab:issues:assignee:<username>:<group/project>, and list them
@@ -220,6 +226,11 @@ func (System) HasWork(ctx context.Context, cred target.Credential) (bool, error)
 //     an answer (the author's view, the developer review loop)?
 //   - "review"/"reviews" → is one of the MRs in which the bot is entered as
 //     REVIEWER waiting for its review (the QA/test view)?
+//   - "mrs:assigned"/"mr:assigned" → is an open MR ASSIGNED to the bot (and
+//     not opened by it) waiting for it — a handoff such as "please check and
+//     merge"?
+//   - "inbox"           → "issues:assigned" and "mrs:assigned" together: all
+//     work handed to the bot, whichever form it arrives in.
 //   - otherwise         → both of HasWork, fail-open on an unknown scope.
 func (System) HasWorkKind(ctx context.Context, cred target.Credential, kind string) (bool, error) {
 	has, _, err := System{}.HasWorkSigned(ctx, cred, kind)
@@ -259,6 +270,19 @@ func (System) HasWorkSigned(ctx context.Context, cred target.Credential, kind st
 		waiting, err = mrReviewPending(ctx, gc)
 	case "review", "reviews":
 		waiting, err = mrReviewAssignedPending(ctx, gc)
+	case "mrs:assigned", "mr:assigned":
+		waiting, err = mrAssignedPending(ctx, gc)
+	case "inbox":
+		// Everything handed to the bot: assigned issues and assigned merge
+		// requests. One gate for a "Posteingang" heartbeat, so a handoff
+		// reaches the agent whichever of the two it arrives as.
+		waiting, err = issueWorkPending(ctx, gc, true)
+		if err == nil {
+			var mrs []target.WorkEntry
+			if mrs, err = mrAssignedPending(ctx, gc); err == nil {
+				waiting = append(waiting, mrs...)
+			}
+		}
 	default:
 		// Without a sub-scope both count — issues AND one's own review loop.
 		waiting, err = issueWorkPending(ctx, gc, false)
@@ -487,9 +511,10 @@ func workSig(waiting []target.WorkEntry) string {
 // waiting issues and merge requests item by item, through workSig.
 func (System) SignsWorkItems() bool { return true }
 
-// lastHumanNoteIsMine is retained only for the reviewer-assigned path. That
-// path is currently unused and must not be changed into level detection (and a
-// review loop) incidentally while the shared-identity author path is repaired.
+// lastHumanNoteIsMine serves the reviewer path and the handoff gate
+// (mrAssignedPending). Both need a distinct identity per role; neither may be
+// turned into level detection (and a loop) incidentally while the
+// shared-identity author path is repaired.
 func lastHumanNoteIsMine(notes []Note, me string) bool {
 	for i := len(notes) - 1; i >= 0; i-- {
 		if notes[i].System {
@@ -545,11 +570,69 @@ func mrReviewPending(ctx context.Context, gc *Client) ([]target.WorkEntry, error
 		if err != nil {
 			return nil, err
 		}
+		// A merge request that can no longer be merged is waiting on its author
+		// even when nobody has said a word: nobody else will rebase it. Without
+		// this an MR that fell behind its target branch before its first review
+		// sat untouched for good — observed as two merge requests in conflict
+		// for a day while every gate around them reported "no work".
+		if mrNeedsRebase(m) {
+			e := threadSig("mr", m.ProjectID, m.IID, p.Notes)
+			e.Version += ":conflict"
+			waiting = append(waiting, e)
+			continue
+		}
 		for _, n := range p.Notes {
 			if !n.System {
 				waiting = append(waiting, threadSig("mr", m.ProjectID, m.IID, p.Notes))
 				break
 			}
+		}
+	}
+	return waiting, nil
+}
+
+// mrNeedsRebase reports whether a merge request has fallen behind its target
+// branch so far that only its author can bring it back: a conflict, or a
+// project that merges only fast-forward and wants a rebase.
+func mrNeedsRebase(m MergeRequest) bool {
+	switch m.DetailedMergeStatus {
+	case "conflict", "need_rebase":
+		return true
+	}
+	return m.HasConflicts
+}
+
+// mrAssignedPending is the handoff gate: is one of the open merge requests
+// ASSIGNED to the bot waiting for it? Merge requests the bot opened itself are
+// left to the author gate (mrReviewPending), otherwise an author that assigns
+// its own merge request would be woken by both. "Waiting" means the last human
+// note is not the bot's own — a handoff without any comment counts, because
+// the assignment itself is the request. The signature carries the newest note
+// id, so the agent is woken once per new state, not on every tick.
+//
+// Under a shared identity (several roles behind one GitLab account) "not the
+// bot's own" cannot be decided; such an organization should not use this kind,
+// as with "review".
+func mrAssignedPending(ctx context.Context, gc *Client) ([]target.WorkEntry, error) {
+	me, err := gc.CurrentUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mrs, err := gc.ListAssignedMergeRequests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var waiting []target.WorkEntry
+	for _, m := range mrs {
+		if m.Author.Username == me.Username || !projectInScope(m.ProjectID, mrProjectPath(m)) {
+			continue
+		}
+		p, err := gc.ListMRNotes(ctx, m.ProjectID, m.IID, notesWindowInternal, 1)
+		if err != nil {
+			return nil, err
+		}
+		if !lastHumanNoteIsMine(p.Notes, me.Username) {
+			waiting = append(waiting, threadSig("mra", m.ProjectID, m.IID, p.Notes))
 		}
 	}
 	return waiting, nil
