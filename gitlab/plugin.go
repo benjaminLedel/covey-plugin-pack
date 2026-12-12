@@ -86,9 +86,14 @@ func init() {
     assigned to you wakes you — otherwise every open issue of someone else's
     in the scope would start your agent needlessly in every interval.
     Colleagues hand you MERGE REQUESTS too (assigned to you: "please check
-    and merge")? Use nur-wenn: gitlab:inbox — assigned issues and assigned
-    merge requests in one gate; gitlab:mrs:assigned covers the merge
-    requests alone. Your own merge requests also wake you under
+    and merge")? Use nur-wenn: gitlab:inbox — assigned issues, assigned
+    merge requests and pending to-dos in one gate; gitlab:mrs:assigned
+    covers the merge requests alone. People @-mention the agent or request
+    its review? nur-wenn: gitlab:todos wakes on the bot user's pending
+    GitLab to-dos (mentioned, directly addressed, review requested,
+    assigned, approval required) — it needs a token of the agent's own,
+    since a to-do belongs to the token holder. The agent answers on the
+    issue or merge request and marks the to-do done (mark_todo_done). Your own merge requests also wake you under
     nur-wenn: gitlab:mr when they are in conflict with the target branch:
     bring them up to date without waiting for a review.
     Looking after a PERSON's issues instead (your manager's, say)? Use
@@ -229,8 +234,13 @@ func (System) HasWork(ctx context.Context, cred target.Credential) (bool, error)
 //   - "mrs:assigned"/"mr:assigned" → is an open MR ASSIGNED to the bot (and
 //     not opened by it) waiting for it — a handoff such as "please check and
 //     merge"?
-//   - "inbox"           → "issues:assigned" and "mrs:assigned" together: all
-//     work handed to the bot, whichever form it arrives in.
+//   - "todos"/"todo"    → is a pending GitLab to-do of the bot user waiting
+//     (mentioned, directly_addressed, review_requested, assigned,
+//     approval_required)? It reaches what no list of assigned items shows:
+//     an @-mention on someone else's issue, a review request, a comment that
+//     addresses the bot on a foreign merge request.
+//   - "inbox"           → "issues:assigned", "mrs:assigned" and "todos"
+//     together: all work handed to the bot, whichever form it arrives in.
 //   - otherwise         → both of HasWork, fail-open on an unknown scope.
 func (System) HasWorkKind(ctx context.Context, cred target.Credential, kind string) (bool, error) {
 	has, _, err := System{}.HasWorkSigned(ctx, cred, kind)
@@ -272,15 +282,24 @@ func (System) HasWorkSigned(ctx context.Context, cred target.Credential, kind st
 		waiting, err = mrReviewAssignedPending(ctx, gc)
 	case "mrs:assigned", "mr:assigned":
 		waiting, err = mrAssignedPending(ctx, gc)
+	case "todos", "todo":
+		waiting, err = todosPending(ctx, gc)
 	case "inbox":
-		// Everything handed to the bot: assigned issues and assigned merge
-		// requests. One gate for a "Posteingang" heartbeat, so a handoff
-		// reaches the agent whichever of the two it arrives as.
+		// Everything handed to the bot: assigned issues, assigned merge
+		// requests and the pending to-dos (mentions, review requests). One
+		// gate for a "Posteingang" heartbeat, so a handoff reaches the agent
+		// whichever form it arrives in.
 		waiting, err = issueWorkPending(ctx, gc, true)
 		if err == nil {
 			var mrs []target.WorkEntry
 			if mrs, err = mrAssignedPending(ctx, gc); err == nil {
 				waiting = append(waiting, mrs...)
+			}
+		}
+		if err == nil {
+			var todos []target.WorkEntry
+			if todos, err = todosPending(ctx, gc); err == nil {
+				waiting = append(waiting, todos...)
 			}
 		}
 	default:
@@ -326,6 +345,9 @@ var sigWritingActions = map[string]bool{
 	"approve_mr":           true,
 	"merge_mr":             true,
 	"escalate":             true,
+	// mark_todo_done writes no note, but it takes the to-do off the list the
+	// todos kind signs — the agent's own move, which must not wake it again.
+	"mark_todo_done": true,
 	// set_milestone writes a system note onto the item ("changed milestone to
 	// %X") and moves its updated_at — the agent's own activity, exactly like
 	// set_labels next door.
@@ -1048,6 +1070,8 @@ type aktionsParams struct {
 	Limit  int `json:"limit"`
 	Page   int `json:"page"`
 	NoteID int `json:"note_id"`
+	// TodoID is the id of a GitLab to-do (list_todos), for mark_todo_done.
+	TodoID int `json:"todo_id"`
 }
 
 // aktion carries out ONE GitLab action. Formerly each of them lay as a case in
@@ -1196,6 +1220,29 @@ var aktionen = map[string]aktion{
 			return nil, err
 		}
 		return map[string]any{"reviewer": u.Username, "user_id": u.ID}, nil
+	},
+	"list_todos": func(ctx context.Context, gc *Client, in aktionsParams) (any, error) {
+		todos, err := gc.ListPendingTodos(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := todos[:0]
+		for _, t := range todos {
+			if t.Project == nil || projectInScope(t.Project.ID, t.Project.PathWithNamespace) {
+				out = append(out, t)
+			}
+		}
+		return out, nil
+	},
+	"mark_todo_done": func(ctx context.Context, gc *Client, in aktionsParams) (any, error) {
+		if in.TodoID == 0 {
+			return nil, fmt.Errorf("todo_id missing")
+		}
+		t, err := gc.MarkTodoDone(ctx, in.TodoID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"todo_id": t.ID, "state": t.State}, nil
 	},
 	"approve_mr": func(ctx context.Context, gc *Client, in aktionsParams) (any, error) {
 		if in.ProjectID == 0 || in.MRIID == 0 {
@@ -1829,6 +1876,11 @@ const promptDocMilestones = `   Milestone actions (planning an undertaking):
 // promptDocIssues applies to everyone: how to find your working set and how to
 // deal with a bug report — reading and commenting, no scope of its own.
 const promptDocIssues = `   You find your working set yourself: list_issues {"state":"opened"} returns the open issues.
+   list_todos {} returns your pending GitLab to-dos: every @-mention, review request, assignment and waiting
+   approval addressed to your bot user, with project, target (issue or merge request iid) and the text that
+   caused it. That is how you find the questions people put to you on issues and merge requests that are not
+   yours. Answer on the target itself (comment / comment_mr), then mark_todo_done {"todo_id":N} — a to-do you
+   leave pending keeps waking your nur-wenn: gitlab:todos / gitlab:inbox heartbeat.
    How to work on bug reports and technical questions: NEVER answer from plausibility or prior knowledge alone.
    ALWAYS check FIRST whether the reported fault has been fixed in the meantime: list_commits on the relevant
    branch with since=the issue's creation date (and without a path filter — the fix can sit in a completely
