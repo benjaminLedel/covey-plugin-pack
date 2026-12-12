@@ -4008,6 +4008,9 @@ func TestHasWorkKindAssignedMRs(t *testing.T) {
 			json.NewEncoder(w).Encode(assigned)
 		case r.URL.Path == "/api/v4/issues":
 			json.NewEncoder(w).Encode(issues)
+		case r.URL.Path == "/api/v4/todos":
+			// inbox reads the to-do list too (todo_test.go covers it).
+			json.NewEncoder(w).Encode([]Todo{})
 		case strings.HasSuffix(r.URL.Path, "/notes"):
 			serveNotes(w, r, notes)
 		default:
