@@ -15,6 +15,7 @@ package browser
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -74,6 +75,9 @@ type manager struct {
 	// baseLang is the browser's own language list ("en-US,en"), to go back
 	// to when a locale emulation ends.
 	baseLang string
+	// scale is the device pixel ratio in effect (float bits), readable without
+	// mu for the live view (live.go).
+	scale atomic.Uint64
 	// log collects console errors and failed requests until the agent asks.
 	log pageLog
 }
@@ -200,6 +204,8 @@ func (m *manager) ensureLocked() (context.Context, error) {
 			continue
 		}
 		m.allocCancel, m.browserCtx, m.browserCancel = allocCancel, browserCtx, browserCancel
+		m.setScale(m.sicht.Skala)
+		live.open(browserCtx)
 		m.afterStartLocked()
 		return m.browserCtx, nil
 	}
@@ -266,6 +272,7 @@ func (m *manager) shutdown() {
 		m.allocCancel()
 	}
 	m.browserCtx, m.browserCancel, m.allocCancel = nil, nil, nil
+	live.open(nil)
 	if m.relay != nil {
 		m.relay.Close()
 		m.relay = nil
@@ -288,6 +295,7 @@ func (m *manager) setzeSicht(s Sicht) error {
 	m.mu.Lock()
 	m.sicht = s
 	m.mu.Unlock()
+	m.setScale(s.Skala)
 	return nil
 }
 
@@ -299,4 +307,19 @@ func (m *manager) aktuelleSicht() Sicht {
 		return standardSicht()
 	}
 	return m.sicht
+}
+
+func (m *manager) setScale(s float64) {
+	if s <= 0 {
+		s = 1
+	}
+	m.scale.Store(math.Float64bits(s))
+}
+
+// liveScale is the device pixel ratio the page renders at.
+func (m *manager) liveScale() float64 {
+	if s := math.Float64frombits(m.scale.Load()); s > 0 {
+		return s
+	}
+	return 1
 }

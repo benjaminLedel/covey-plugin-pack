@@ -242,6 +242,7 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 			return nil, fmt.Errorf("click %q: %w", sel, err)
 		}
 		before := super.log.count()
+		pointAt(eff)
 		if err := super.do(chromedp.Click(chromedp.CSS(eff), chromedp.NodeVisible)); err != nil {
 			return nil, fmt.Errorf("click %q: %w", sel, err)
 		}
@@ -256,6 +257,7 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 		if err != nil {
 			return nil, fmt.Errorf("type in %q: %w", sel, err)
 		}
+		pointAt(eff)
 		if err := super.do(chromedp.SendKeys(chromedp.CSS(eff), in.Text, chromedp.NodeVisible)); err != nil {
 			return nil, fmt.Errorf("type in %q: %w", sel, err)
 		}

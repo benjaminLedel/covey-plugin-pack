@@ -171,6 +171,7 @@ func hover(selector string) error {
 	if len(xy) != 2 {
 		return fmt.Errorf("element not found")
 	}
+	live.point(xy[0], xy[1])
 	return super.do(chromedp.MouseEvent(input.DispatchMouseEventTypeMouseMoved, xy[0], xy[1]))
 }
 
