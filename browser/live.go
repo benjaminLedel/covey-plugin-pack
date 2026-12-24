@@ -253,23 +253,10 @@ func (System) LiveInput(ctx context.Context, event map[string]any) error {
 		return void(mouse(input.DispatchMouseEventTypeMouseReleased, x, y, count, 0, 0))
 	case "drag":
 		tx, ty := num("tx"), num("ty")
-		if err := void(mouse(input.DispatchMouseEventTypeMouseMoved, x, y, 0, 0, 0)); err != nil {
-			return err
-		}
 		live.step(x, y, true)
-		if err := void(mouse(input.DispatchMouseEventTypeMousePressed, x, y, 1, 0, 0)); err != nil {
-			return err
-		}
-		// In steps: a slider or a map follows the way, not only its end.
-		var failed error
-		for i := 1; i <= 8 && failed == nil; i++ {
-			f := float64(i) / 8
-			failed = void(mouse(input.DispatchMouseEventTypeMouseMoved, x+(tx-x)*f, y+(ty-y)*f, 1, 0, 0))
-		}
+		err := void(drag(x, y, tx, ty))
 		live.point(tx, ty)
-		// Released in any case: a button that stays down turns every later
-		// move into a drag.
-		return errors.Join(failed, void(mouse(input.DispatchMouseEventTypeMouseReleased, tx, ty, 1, 0, 0)))
+		return err
 	case "scroll":
 		live.point(x, y)
 		return void(mouse(input.DispatchMouseEventTypeMouseWheel, x, y, 0, num("dx"), num("dy")))
@@ -342,8 +329,84 @@ func mouse(typ input.DispatchMouseEventType, x, y float64, clicks int64, dx, dy 
 		p := map[string]any{"type": string(typ), "x": x, "y": y, "deltaX": dx, "deltaY": dy}
 		if clicks > 0 {
 			p["button"], p["clickCount"] = string(input.MouseButtonLeft), clicks
+			// Pages ask a move which buttons are down; it is a field of its own.
+			if typ != input.DispatchMouseEventTypeMouseReleased {
+				p["buttons"] = 1
+			}
 		}
 		return chromedp.Void{}, t.Call(ctx, input.CommandDispatchMouseEvent, p, nil)
+	}
+}
+
+// drag presses at one place, moves to another in steps, because a slider or a
+// map follows the way and not only its end, and lets go there.
+//
+// Where the page makes a drag and drop of it (a card on a board, marked text),
+// Chrome hands the rest to the operating system, and there is none behind a
+// headless window that would bring it to an end. So it is intercepted and
+// carried on from here.
+func drag(x, y, tx, ty float64) chromedp.Action[chromedp.Void] {
+	return func(ctx context.Context, t *chromedp.Target) (_ chromedp.Void, err error) {
+		hearing, deaf := context.WithCancel(ctx)
+		defer deaf()
+		began := make(chan *input.DragData, 1)
+		if err := chromedp.Listen(hearing, func(ev any) {
+			if e, ok := ev.(*input.EventDragIntercepted); ok {
+				select {
+				case began <- e.Data:
+				default:
+				}
+			}
+		}); err != nil {
+			return chromedp.Void{}, err
+		}
+		intercept := func(on bool) error {
+			_, err := cdp.Call(ctx, t, input.SetInterceptDrags, input.SetInterceptDragsParams{Enabled: on})
+			return err
+		}
+		if err := intercept(true); err != nil {
+			return chromedp.Void{}, err
+		}
+		defer func() { err = errors.Join(err, intercept(false)) }()
+
+		do := func(typ input.DispatchMouseEventType, x, y float64, clicks int64) error {
+			_, err := mouse(typ, x, y, clicks, 0, 0)(ctx, t)
+			return err
+		}
+		var data *input.DragData
+		carry := func(typ input.DispatchDragEventType, x, y float64) error {
+			_, err := cdp.Call(ctx, t, input.DispatchDragEvent, input.DispatchDragEventParams{Type: typ, X: x, Y: y, Data: data})
+			return err
+		}
+		if err := do(input.DispatchMouseEventTypeMouseMoved, x, y, 0); err != nil {
+			return chromedp.Void{}, err
+		}
+		if err := do(input.DispatchMouseEventTypeMousePressed, x, y, 1); err != nil {
+			return chromedp.Void{}, err
+		}
+		const steps = 8
+		var failed error
+		for i := 1; i <= steps && failed == nil; i++ {
+			px, py := x+(tx-x)*float64(i)/steps, y+(ty-y)*float64(i)/steps
+			if data != nil {
+				failed = carry(input.DispatchDragEventTypeDragOver, px, py)
+				continue
+			}
+			if failed = do(input.DispatchMouseEventTypeMouseMoved, px, py, 1); failed != nil {
+				break
+			}
+			select {
+			case data = <-began:
+				failed = carry(input.DispatchDragEventTypeDragEnter, px, py)
+			case <-time.After(15 * time.Millisecond):
+			}
+		}
+		if data != nil && failed == nil {
+			failed = errors.Join(carry(input.DispatchDragEventTypeDragOver, tx, ty), carry(input.DispatchDragEventTypeDrop, tx, ty))
+		}
+		// Released in any case: a button that stays down turns every later
+		// move into a drag.
+		return chromedp.Void{}, errors.Join(failed, do(input.DispatchMouseEventTypeMouseReleased, tx, ty, 1))
 	}
 }
 

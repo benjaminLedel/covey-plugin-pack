@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
@@ -239,7 +240,8 @@ func TestLiveFit(t *testing.T) {
 	if v := do("screenshot", `{"to":"a.png"}`)["viewport"].(map[string]any); v["width"] != 700.0 {
 		t.Fatalf("the screenshot says %v", v)
 	}
-	until(t, "back to its own size", size(own["width"].(float64), own["height"].(float64)))
+	time.Sleep(fitFor)
+	until(t, fmt.Sprintf("back from 700×900 to its own size %v×%v", own["width"], own["height"]), size(own["width"].(float64), own["height"].(float64)))
 
 	do("viewport", `{"width":500,"height":600}`)
 	if err := (System{}).LiveFit(ctx, 700, 900, 1); err != nil {
@@ -269,6 +271,8 @@ func TestLivePointer(t *testing.T) {
 <div id=h style="top:0" onmouseenter="document.title='hover'" ondblclick="document.title='double'"></div>
 <div id=d style="top:60px" onmousedown="this.x=event.x" onmouseup="document.title='from '+this.x+' to '+event.x"></div>
 <a id=n style="top:120px" target=_blank href="/new">new</a>
+<div draggable=true style="top:180px" ondragstart="event.dataTransfer.setData('text/plain','card')">card</div>
+<div style="top:240px" ondragover="event.preventDefault()" ondrop="event.preventDefault();document.title='dropped '+event.dataTransfer.getData('text/plain')"></div>
 <div id=far style="top:2500px" onclick="document.title='far'"></div>`))
 	}))
 	t.Cleanup(srv.Close)
@@ -299,11 +303,15 @@ func TestLivePointer(t *testing.T) {
 	until(t, "navigated", title("/two"))
 	in(map[string]any{"type": "move", "x": 60.0, "y": 20.0})
 	until(t, "hovered", title("hover"))
+	in(map[string]any{"type": "drag", "x": 30.0, "y": 80.0, "tx": 150.0, "ty": 80.0})
+	until(t, "dragged", title("from 30 to 150"))
 	in(map[string]any{"type": "click", "x": 60.0, "y": 20.0})
 	in(map[string]any{"type": "click", "x": 60.0, "y": 20.0, "count": 2.0})
 	until(t, "double click", title("double"))
-	in(map[string]any{"type": "drag", "x": 30.0, "y": 80.0, "tx": 150.0, "ty": 80.0})
-	until(t, "dragged", title("from 30 to 150"))
+	// The page's own drag and drop, brought to its end; and the mouse works
+	// afterwards.
+	in(map[string]any{"type": "drag", "x": 60.0, "y": 200.0, "tx": 60.0, "ty": 260.0})
+	until(t, "dropped", title("dropped card"))
 	// A link with a tab of its own stays in the one that is watched (#128).
 	in(map[string]any{"type": "click", "x": 60.0, "y": 140.0})
 	until(t, "followed the link", title("/new"))
