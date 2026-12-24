@@ -146,6 +146,7 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 			if err != nil {
 				return nil, fmt.Errorf("content: %w", err)
 			}
+			pointAt(eff, false)
 			task = chromedp.Text(chromedp.CSS(eff), chromedp.NodeVisible)
 		} else {
 			task = chromedp.Evaluate[string](`document.body ? document.body.innerText : ""`)
@@ -168,15 +169,18 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 		// Danach steht die Sitzung wieder, wo sie stand — sonst verschöbe ein
 		// Beweisfoto stillschweigend alles, was danach kommt.
 		if in.Preset != "" || in.Width > 0 || in.Height > 0 {
-			vorher := super.aktuelleSicht()
-			sicht, err := leseSicht(in.Preset, in.Width, in.Height, in.Scale, in.Mobile, vorher)
+			sicht, err := leseSicht(in.Preset, in.Width, in.Height, in.Scale, in.Mobile, super.aktuelleSicht())
 			if err != nil {
 				return nil, err
 			}
+			// Back to the session's own size, not to that of somebody who
+			// happens to watch; their next look asks for it again.
+			own := fit.choose(true)
+			vorher := super.aktuelleSicht()
 			if err := super.setzeSicht(sicht); err != nil {
 				return nil, fmt.Errorf("screenshot viewport: %w", err)
 			}
-			defer func() { _ = super.setzeSicht(vorher) }()
+			defer func() { _ = super.setzeSicht(vorher); fit.choose(own) }()
 		}
 		dest := in.To
 		if dest == "" {
@@ -242,7 +246,7 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 			return nil, fmt.Errorf("click %q: %w", sel, err)
 		}
 		before := super.log.count()
-		pointAt(eff)
+		pointAt(eff, true)
 		if err := super.do(chromedp.Click(chromedp.CSS(eff), chromedp.NodeVisible)); err != nil {
 			return nil, fmt.Errorf("click %q: %w", sel, err)
 		}
@@ -257,7 +261,7 @@ func (System) Execute(ctx context.Context, action string, params json.RawMessage
 		if err != nil {
 			return nil, fmt.Errorf("type in %q: %w", sel, err)
 		}
-		pointAt(eff)
+		pointAt(eff, true)
 		if err := super.do(chromedp.SendKeys(chromedp.CSS(eff), in.Text, chromedp.NodeVisible)); err != nil {
 			return nil, fmt.Errorf("type in %q: %w", sel, err)
 		}
