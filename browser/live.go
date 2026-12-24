@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
@@ -39,13 +40,40 @@ var errNoBrowser = errors.New("no browser is open")
 // point is a place on the page, in CSS pixels of the visible area.
 type point struct{ x, y float64 }
 
+// step is one place the pointer went to. n counts up, so that whoever watches
+// knows which ones they have shown already.
+type step struct {
+	point
+	n     int64
+	click bool
+	at    time.Time
+}
+
+const (
+	// watchedFor: after a look, somebody counts as watching for this long.
+	watchedFor = 3 * time.Second
+	// A step is handed out for trailFor, at most trailMax of them.
+	trailFor = 4 * time.Second
+	trailMax = 40
+	// The pointer's way to its target while somebody watches.
+	glideTime  = 280 * time.Millisecond
+	glideSteps = 14
+)
+
+// fitFor is how long the page keeps the size of a watcher's window after they
+// asked for it last.
+var fitFor = 15 * time.Second
+
 // view is what the live view reads without the manager's lock.
 type view struct {
 	mu  sync.Mutex
 	ctx context.Context
 	// at is where the pointer was last, the agent's or the person's.
-	at    point
-	known bool
+	at     point
+	known  bool
+	trail  []step
+	n      int64
+	looked time.Time
 }
 
 var live view
@@ -54,7 +82,7 @@ var live view
 func (v *view) open(ctx context.Context) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.ctx, v.known = ctx, false
+	v.ctx, v.known, v.trail = ctx, false, nil
 }
 
 func (v *view) context() (context.Context, bool) {
@@ -63,10 +91,37 @@ func (v *view) context() (context.Context, bool) {
 	return v.ctx, v.ctx != nil && v.ctx.Err() == nil
 }
 
-func (v *view) point(x, y float64) {
+func (v *view) point(x, y float64) { v.step(x, y, false) }
+
+func (v *view) step(x, y float64, click bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.at, v.known = point{x, y}, true
+	v.n++
+	if len(v.trail) >= trailMax {
+		v.trail = v.trail[1:]
+	}
+	v.trail = append(v.trail, step{point: v.at, n: v.n, click: click, at: time.Now()})
+}
+
+// recent is the way of the pointer in the last seconds.
+func (v *view) recent() []map[string]any {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	out := []map[string]any{}
+	for _, s := range v.trail {
+		if time.Since(s.at) < trailFor {
+			out = append(out, map[string]any{"n": s.n, "x": s.x, "y": s.y, "click": s.click})
+		}
+	}
+	return out
+}
+
+// watched: somebody has looked a moment ago.
+func (v *view) watched() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return time.Since(v.looked) < watchedFor
 }
 
 func (v *view) pointer() (point, bool) {
@@ -93,14 +148,18 @@ func look[T any](ctx context.Context, a chromedp.Action[T]) (T, error) {
 // LiveFrame is a picture of the page the agent has open: a JPEG of the visible
 // area, at most maxWidth pixels wide, and what belongs to it — url, title,
 // width and height of the visible area in CSS pixels (the coordinates
-// LiveInput takes), back and forward (whether there is somewhere to go), and
-// x/y of the pointer where one is known.
+// LiveInput takes), back and forward (whether there is somewhere to go), x/y of
+// the pointer, and trail, its way in the last seconds: n (counting up), x, y
+// and whether it clicked there.
 //
 // ok is false when no browser is open. Looking never starts one.
 func (System) LiveFrame(ctx context.Context, maxWidth int) (jpeg []byte, meta map[string]any, ok bool, err error) {
 	if _, open := live.context(); !open {
 		return nil, nil, false, nil
 	}
+	live.mu.Lock()
+	live.looked = time.Now()
+	live.mu.Unlock()
 	meta = map[string]any{}
 	jpeg, err = look(ctx, func(ctx context.Context, t *chromedp.Target) ([]byte, error) {
 		hist, err := cdp.Call(ctx, t, page.GetNavigationHistory, cdp.Empty{})
@@ -121,11 +180,13 @@ func (System) LiveFrame(ctx context.Context, maxWidth int) (jpeg []byte, meta ma
 		}
 		meta["width"], meta["height"] = v.ClientWidth, v.ClientHeight
 		dpr := super.liveScale()
-		// Output pixels = clip × scale × device pixel ratio; never enlarged.
-		scale := 1.0
-		if maxWidth > 0 && v.ClientWidth > float64(maxWidth) {
-			scale = float64(maxWidth) / v.ClientWidth
+		// Output pixels = clip × scale × device pixel ratio; never more than the
+		// page is drawn with.
+		wide := v.ClientWidth
+		if maxWidth > 0 {
+			wide = min(float64(maxWidth), v.ClientWidth*dpr)
 		}
+		scale := wide / v.ClientWidth
 		r, err := cdp.Call(ctx, t, page.CaptureScreenshot, page.CaptureScreenshotParams{
 			Format:           page.CaptureScreenshotFormatJpeg,
 			Quality:          ptrTo(int64(70)),
@@ -145,19 +206,27 @@ func (System) LiveFrame(ctx context.Context, maxWidth int) (jpeg []byte, meta ma
 	if err != nil {
 		return nil, nil, true, err
 	}
-	if p, known := live.pointer(); known {
-		meta["x"], meta["y"] = p.x, p.y
+	p, known := live.pointer()
+	if !known {
+		// It has been nowhere yet: the middle, so that there is one to follow.
+		w, _ := meta["width"].(float64)
+		h, _ := meta["height"].(float64)
+		p = point{w / 2, h / 2}
 	}
+	meta["x"], meta["y"], meta["trail"] = p.x, p.y, live.recent()
 	return jpeg, meta, true, nil
 }
 
 // LiveInput is one act of a person on the page. event["type"] is one of
 //
-//	click     x, y
+//	move      x, y — hovering
+//	click     x, y, count — count 2 is a double click
+//	drag      x, y, tx, ty — pressed at the first place, released at the second
 //	scroll    x, y, dx, dy
 //	text      text — inserted where the focus is
 //	key       key — "Enter", "Shift+Tab", … as in the press action
-//	navigate  url — http and https only, as for the agent
+//	navigate  url — http and https only, as for the agent; opens a browser
+//	          where none is open
 //	back, forward, reload
 //
 // Coordinates are those of LiveFrame. The page's traffic takes the way it
@@ -169,15 +238,38 @@ func (System) LiveInput(ctx context.Context, event map[string]any) error {
 	void := func(a chromedp.Action[chromedp.Void]) error { _, err := look(ctx, a); return err }
 
 	switch typ := str("type"); typ {
+	case "move":
+		live.point(x, y)
+		return void(mouse(input.DispatchMouseEventTypeMouseMoved, x, y, 0, 0, 0))
 	case "click":
 		if err := void(mouse(input.DispatchMouseEventTypeMouseMoved, x, y, 0, 0, 0)); err != nil {
 			return err
 		}
-		live.point(x, y)
+		live.step(x, y, true)
+		count := min(max(int64(num("count")), 1), 3)
+		if err := void(mouse(input.DispatchMouseEventTypeMousePressed, x, y, count, 0, 0)); err != nil {
+			return err
+		}
+		return void(mouse(input.DispatchMouseEventTypeMouseReleased, x, y, count, 0, 0))
+	case "drag":
+		tx, ty := num("tx"), num("ty")
+		if err := void(mouse(input.DispatchMouseEventTypeMouseMoved, x, y, 0, 0, 0)); err != nil {
+			return err
+		}
+		live.step(x, y, true)
 		if err := void(mouse(input.DispatchMouseEventTypeMousePressed, x, y, 1, 0, 0)); err != nil {
 			return err
 		}
-		return void(mouse(input.DispatchMouseEventTypeMouseReleased, x, y, 1, 0, 0))
+		// In steps: a slider or a map follows the way, not only its end.
+		var failed error
+		for i := 1; i <= 8 && failed == nil; i++ {
+			f := float64(i) / 8
+			failed = void(mouse(input.DispatchMouseEventTypeMouseMoved, x+(tx-x)*f, y+(ty-y)*f, 1, 0, 0))
+		}
+		live.point(tx, ty)
+		// Released in any case: a button that stays down turns every later
+		// move into a drag.
+		return errors.Join(failed, void(mouse(input.DispatchMouseEventTypeMouseReleased, tx, ty, 1, 0, 0)))
 	case "scroll":
 		live.point(x, y)
 		return void(mouse(input.DispatchMouseEventTypeMouseWheel, x, y, 0, num("dx"), num("dy")))
@@ -199,6 +291,12 @@ func (System) LiveInput(ctx context.Context, event map[string]any) error {
 		u, err := cleanURL(str("url"))
 		if err != nil {
 			return err
+		}
+		if _, open := live.context(); !open {
+			// Starting takes longer than one input may: it goes on by itself,
+			// and the next looks show what came of it.
+			go func() { _ = super.do(chromedp.Navigate(u)) }()
+			return nil
 		}
 		return void(func(ctx context.Context, t *chromedp.Target) (chromedp.Void, error) {
 			// The command only: a person watches the page load, and need not
@@ -253,14 +351,134 @@ func mouse(typ input.DispatchMouseEventType, x, y float64, clicks int64, dx, dy 
 // pointer in the live view. Best effort and quick: an element that is not
 // there yet leaves the pointer where it was, and the action itself waits for
 // it as before.
-func pointAt(css string) {
+//
+// While somebody watches, the pointer travels there, on the page as well as in
+// the view; without anybody it costs the agent no time.
+func pointAt(css string, click bool) {
 	r, err := look(context.Background(), callWithArgs[[]float64](`(s) => {
 		const e = document.querySelector(s);
 		if (!e) return [];
-		const r = e.getBoundingClientRect();
-		return r.width && r.height ? [r.left + r.width / 2, r.top + r.height / 2] : [];
+		let r = e.getBoundingClientRect();
+		if (!r.width || !r.height) return [];
+		// The action scrolls it into view as well; the place counts after that.
+		if (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) {
+			e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+			r = e.getBoundingClientRect();
+		}
+		const mid = (a, b, max) => (Math.max(a, 0) + Math.min(b, max)) / 2;
+		return [mid(r.left, r.right, innerWidth), mid(r.top, r.bottom, innerHeight)];
 	}`, css))
-	if err == nil && len(r) == 2 {
-		live.point(r[0], r[1])
+	if err != nil || len(r) != 2 {
+		return
 	}
+	to := point{r[0], r[1]}
+	if live.watched() {
+		from, known := live.pointer()
+		if !known {
+			s := super.aktuelleSicht()
+			from = point{float64(s.Breite) / 2, float64(s.Hoehe) / 2}
+		}
+		for i := 1; i < glideSteps; i++ {
+			// Slow at both ends, as a hand is.
+			f := float64(i) / glideSteps
+			f = f * f * (3 - 2*f)
+			x, y := from.x+(to.x-from.x)*f, from.y+(to.y-from.y)*f
+			if _, err := look(context.Background(), mouse(input.DispatchMouseEventTypeMouseMoved, x, y, 0, 0, 0)); err != nil {
+				break
+			}
+			if i%4 == 0 {
+				live.point(x, y)
+			}
+			time.Sleep(glideTime / glideSteps)
+		}
+	}
+	live.step(to.x, to.y, click)
+}
+
+// fitting is the page at the size of a watcher's window.
+type fitting struct {
+	mu sync.Mutex
+	// chosen: the agent has picked a size itself. A test at 390 pixels stays
+	// one, whoever looks.
+	chosen bool
+	size   *Sicht
+	end    *time.Timer
+}
+
+var fit fitting
+
+// now is the size in effect because somebody watches, or nil.
+func (f *fitting) now() *Sicht {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.size
+}
+
+// drop forgets the watcher's size: something else sets one, or the browser is
+// a new one.
+func (f *fitting) drop() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.size = nil
+}
+
+// choose notes whether the agent has a size of its own, and returns what was
+// the case before.
+func (f *fitting) choose(own bool) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	was := f.chosen
+	f.chosen, f.size = own, nil
+	return was
+}
+
+func resize(s Sicht) chromedp.Action[chromedp.Void] {
+	return func(ctx context.Context, t *chromedp.Target) (chromedp.Void, error) {
+		_, err := chromedp.EmulateViewport(s.Breite, s.Hoehe, chromedp.EmulateScale(s.Skala))(ctx, t)
+		return chromedp.Void{}, err
+	}
+}
+
+// LiveFit draws the page at the size of the window it is watched in: width and
+// height in CSS pixels, scale the device pixels per CSS pixel. It holds for
+// fitFor and is asked for again with every look; after that the page has its
+// usual size again. Where the agent has chosen a size itself, nothing happens.
+func (System) LiveFit(ctx context.Context, width, height int, scale float64) error {
+	if _, open := live.context(); !open {
+		return nil
+	}
+	s := Sicht{Breite: int64(min(max(width, 320), 2560)), Hoehe: int64(min(max(height, 240), 2000)), Skala: min(max(scale, 1), 2)}
+	fit.mu.Lock()
+	defer fit.mu.Unlock()
+	if fit.chosen {
+		return nil
+	}
+	if fit.size == nil || *fit.size != s {
+		if _, err := look(ctx, resize(s)); err != nil {
+			return err
+		}
+		fit.size = &s
+		super.setScale(s.Skala)
+	}
+	if fit.end != nil {
+		fit.end.Stop()
+	}
+	fit.end = time.AfterFunc(fitFor, unfit)
+	return nil
+}
+
+func unfit() {
+	fit.mu.Lock()
+	defer fit.mu.Unlock()
+	if fit.size == nil || fit.chosen {
+		return
+	}
+	if _, err := look(context.Background(), func(ctx context.Context, t *chromedp.Target) (cdp.Empty, error) {
+		return cdp.Call(ctx, t, emulation.ClearDeviceMetricsOverride, cdp.Empty{})
+	}); err != nil && !errors.Is(err, errNoBrowser) {
+		fit.end = time.AfterFunc(fitFor, unfit)
+		return
+	}
+	fit.size = nil
+	super.setScale(1)
 }

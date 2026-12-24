@@ -158,11 +158,10 @@ func TestLiveView(t *testing.T) {
 	}
 }
 
-// TestLiveViewOfAPhone: at three device pixels per point the picture keeps
-// the size asked for, and a tap lands where it was aimed.
+// TestLiveViewOfAPhone: the picture has at most the device pixels of the page, and a tap lands where it was aimed.
 func TestLiveViewOfAPhone(t *testing.T) {
 	t.Setenv("COVEY_BROWSER_CHROME_PATH", findChrome(t))
-	t.Cleanup(func() { super.shutdown(); super.sicht = Sicht{} })
+	t.Cleanup(func() { super.shutdown(); super.sicht = Sicht{}; fit.choose(false) })
 	ctx := context.Background()
 	for _, a := range [][2]string{{"viewport", `{"preset":"phone"}`}, {"navigate", `{"url":"` + liveSite(t) + `"}`}} {
 		if _, err := (System{}).Execute(ctx, a[0], json.RawMessage(a[1]), target.Credential{}); err != nil {
@@ -171,7 +170,7 @@ func TestLiveViewOfAPhone(t *testing.T) {
 	}
 	img, meta := frame(t, 1200)
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(img))
-	if err != nil || cfg.Width != 390 || meta["width"] != 390.0 {
+	if err != nil || cfg.Width != 1170 || meta["width"] != 390.0 {
 		t.Fatalf("picture %d wide, page %v, %v", cfg.Width, meta["width"], err)
 	}
 	if err := (System{}).LiveInput(ctx, map[string]any{"type": "click", "x": 60.0, "y": 100.0}); err != nil {
@@ -192,4 +191,120 @@ func findChrome(t *testing.T) string {
 	}
 	t.Skip("no chromium found")
 	return ""
+}
+
+// TestLiveFit: the page takes the size of the window it is watched in, and has
+// its own again when nobody asks any more. A size the agent chose stays.
+func TestLiveFit(t *testing.T) {
+	t.Setenv("COVEY_BROWSER_CHROME_PATH", findChrome(t))
+	old := fitFor
+	fitFor = 700 * time.Millisecond
+	super.shutdown()
+	fit.choose(false)
+	t.Cleanup(func() { super.shutdown(); super.sicht = Sicht{}; fit.choose(false); fitFor = old })
+	ctx := target.WithWorkdir(context.Background(), t.TempDir())
+	do := func(action, params string) map[string]any {
+		t.Helper()
+		out, err := (System{}).Execute(ctx, action, json.RawMessage(params), target.Credential{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(out)
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		return m
+	}
+	size := func(w, h float64) func() bool {
+		return func() bool {
+			_, m, _, _ := (System{}).LiveFrame(ctx, 2000)
+			return m["width"] == w && m["height"] == h
+		}
+	}
+	if err := (System{}).LiveFit(ctx, 700, 900, 2); err != nil {
+		t.Fatalf("without a browser: %v", err)
+	}
+	do("navigate", `{"url":"`+liveSite(t)+`"}`)
+	_, own := frame(t, 0)
+	if err := (System{}).LiveFit(ctx, 700, 900, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, m := frame(t, 0); m["width"] != 700.0 || m["height"] != 900.0 {
+		t.Fatalf("fitted to %v×%v", m["width"], m["height"])
+	}
+	img, _ := frame(t, 2000)
+	if cfg, _ := jpeg.DecodeConfig(bytes.NewReader(img)); cfg.Width != 1400 {
+		t.Fatalf("picture %d wide", cfg.Width)
+	}
+	// What the agent sees says at which size.
+	if v := do("screenshot", `{"to":"a.png"}`)["viewport"].(map[string]any); v["width"] != 700.0 {
+		t.Fatalf("the screenshot says %v", v)
+	}
+	until(t, "back to its own size", size(own["width"].(float64), own["height"].(float64)))
+
+	do("viewport", `{"width":500,"height":600}`)
+	if err := (System{}).LiveFit(ctx, 700, 900, 1); err != nil {
+		t.Fatal(err)
+	}
+	if !size(500, 600)() {
+		t.Fatal("a watcher changed the size the agent chose")
+	}
+}
+
+// TestLivePointer: there is one from the start, it travels while somebody
+// watches, and a click is told apart.
+func TestLivePointer(t *testing.T) {
+	t.Setenv("COVEY_BROWSER_CHROME_PATH", findChrome(t))
+	super.shutdown()
+	t.Cleanup(super.shutdown)
+	ctx := context.Background()
+	in := func(e map[string]any) {
+		t.Helper()
+		if err := (System{}).LiveInput(ctx, e); err != nil {
+			t.Fatalf("%v: %v", e, err)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<!doctype html><title>` + r.URL.Path + `</title><style>body{margin:0;height:3000px}div,a{position:absolute;width:200px;height:40px;left:20px}</style>
+<div id=h style="top:0" onmouseenter="document.title='hover'" ondblclick="document.title='double'"></div>
+<div id=d style="top:60px" onmousedown="this.x=event.x" onmouseup="document.title='from '+this.x+' to '+event.x"></div>
+<a id=n style="top:120px" target=_blank href="/new">new</a>
+<div id=far style="top:2500px" onclick="document.title='far'"></div>`))
+	}))
+	t.Cleanup(srv.Close)
+
+	// A person's address opens the browser.
+	in(map[string]any{"type": "navigate", "url": srv.URL + "/start"})
+	title := func(want string) func() bool {
+		return func() bool { _, m, _, _ := (System{}).LiveFrame(ctx, 300); return m["title"] == want }
+	}
+	until(t, "opened", func() bool { time.Sleep(100 * time.Millisecond); return title("/start")() })
+	if _, m := frame(t, 300); m["x"] != m["width"].(float64)/2 || m["y"] != m["height"].(float64)/2 {
+		t.Fatalf("the pointer starts at %v,%v", m["x"], m["y"])
+	}
+	if _, err := (System{}).Execute(ctx, "click", json.RawMessage(`{"selector":"#far"}`), target.Credential{}); err != nil {
+		t.Fatal(err)
+	}
+	_, m := frame(t, 300)
+	trail := m["trail"].([]map[string]any)
+	last := trail[len(trail)-1]
+	if m["title"] != "far" || len(trail) < 3 || last["click"] != true || trail[0]["click"] != false {
+		t.Fatalf("%v: way %v", m["title"], trail)
+	}
+	if y := last["y"].(float64); y < 0 || y > 900 {
+		t.Fatalf("the click is shown outside the picture: %v", y)
+	}
+
+	in(map[string]any{"type": "navigate", "url": srv.URL + "/two"})
+	until(t, "navigated", title("/two"))
+	in(map[string]any{"type": "move", "x": 60.0, "y": 20.0})
+	until(t, "hovered", title("hover"))
+	in(map[string]any{"type": "click", "x": 60.0, "y": 20.0})
+	in(map[string]any{"type": "click", "x": 60.0, "y": 20.0, "count": 2.0})
+	until(t, "double click", title("double"))
+	in(map[string]any{"type": "drag", "x": 30.0, "y": 80.0, "tx": 150.0, "ty": 80.0})
+	until(t, "dragged", title("from 30 to 150"))
+	// A link with a tab of its own stays in the one that is watched (#128).
+	in(map[string]any{"type": "click", "x": 60.0, "y": 140.0})
+	until(t, "followed the link", title("/new"))
 }

@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 
 	"github.com/benjaminLedel/covey-plugin-sdk/target"
@@ -206,6 +208,7 @@ func (m *manager) ensureLocked() (context.Context, error) {
 		m.allocCancel, m.browserCtx, m.browserCancel = allocCancel, browserCtx, browserCancel
 		m.setScale(m.sicht.Skala)
 		live.open(browserCtx)
+		fit.drop()
 		m.afterStartLocked()
 		return m.browserCtx, nil
 	}
@@ -230,6 +233,7 @@ func (m *manager) afterStartLocked() {
 		m.baseLang = langs
 	}
 	_ = m.log.watch(m.browserCtx)
+	_, _ = chromedp.Run(ctx, stayInTab)
 	if (m.sicht != Sicht{} && m.sicht != standardSicht()) || !m.emu.isZero() {
 		s := m.sicht
 		if s.Breite == 0 {
@@ -289,6 +293,7 @@ func (m *manager) setzeSicht(s Sicht) error {
 	if s.Skala <= 0 {
 		s.Skala = 1
 	}
+	fit.choose(true)
 	if err := m.do(m.applyAction(s, m.aktuelleEmulation())); err != nil {
 		return err
 	}
@@ -299,8 +304,30 @@ func (m *manager) setzeSicht(s Sicht) error {
 	return nil
 }
 
+// stayInTab keeps what a page opens in the one tab there is (#128). A link or a
+// form with a target of its own would open a second one, which no action
+// reaches and no live view shows.
+var stayInTab = chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+	_, err := cdp.Call(ctx, t, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: `(() => {
+  const here = n => {
+    const t = (n.getAttribute('target') || document.querySelector('base[target]')?.getAttribute('target') || '').toLowerCase();
+    if (t && !['_self', '_top', '_parent'].includes(t) && !document.getElementsByName(t).length) n.setAttribute('target', '_self');
+  };
+  addEventListener('click', e => {
+    const a = e.composedPath().find(n => n instanceof Element && n.matches('a[href], area[href]'));
+    if (a) here(a);
+  }, true);
+  addEventListener('submit', e => { if (e.target instanceof HTMLFormElement) here(e.target); }, true);
+  window.open = u => { if (u) location.href = u; return window; };
+})()`})
+	return err
+})
+
 // aktuelleSicht ist die Größe, in der gerade gerendert wird.
 func (m *manager) aktuelleSicht() Sicht {
+	if s := fit.now(); s != nil {
+		return *s
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.sicht.Breite == 0 {

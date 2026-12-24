@@ -143,6 +143,7 @@ func press(selector, spec string) error {
 		if err != nil {
 			return err
 		}
+		pointAt(eff, false)
 		if err := super.do(chromedp.Focus(chromedp.CSS(eff), chromedp.NodeVisible)); err != nil {
 			return err
 		}
@@ -157,6 +158,7 @@ func hover(selector string) error {
 	if err != nil {
 		return err
 	}
+	pointAt(eff, false)
 	js := `function (sel) {
   const el = document.querySelector(sel);
   if (!el) return null;
@@ -198,6 +200,7 @@ func choose(selector, option string) (map[string]any, error) {
   el.dispatchEvent(new Event('change', {bubbles: true}));
   return {value: hit.value, label: label(hit)};
 }`
+	pointAt(eff, true)
 	out, err := run(super, callWithArgs[map[string]any](js, eff, option))
 	if err != nil {
 		return nil, err
