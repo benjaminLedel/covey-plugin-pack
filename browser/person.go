@@ -216,7 +216,8 @@ func (System) FillPerson(ctx context.Context,
 	}
 	return map[string]any{
 		"filled": done.Filled, "missing": missing, "not_filled": done.Left, "url": at,
-		"next": "Look at the form before you go on: nothing was sent. missing are details the person did not give; not_filled are fields " +
-			"that hold something already or want another form, which you fill in from what the page shows, or ask.",
+		"next": "Look at the form before you go on: nothing was sent. missing are details the person did not give; not_filled are details they did " +
+			"give, but whose field holds something already or wants them written another way: say so, and offer them your browser for it. " +
+			"Do not ask for them in the chat.",
 	}, nil
 }
