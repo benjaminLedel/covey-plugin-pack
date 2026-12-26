@@ -520,7 +520,9 @@ func (System) PromptDoc() string {
    defect sits. The picture is in CSS pixels (a phone is 390 px wide, not 1170); "hires":true keeps the device
    pixels for the one picture where a detail matters — it costs up to nine times as much to read,
    click {"selector":"CSS selector"} clicks the element,
-   type {"selector":"CSS selector","text":"…"} types text into a field,
+   type {"selector":"CSS selector","text":"…"} types text into a field (never a password: that is what login is for),
+   login {} signs you in on the sign-in page that is open, with the login stored for this site, which you do not see;
+   call it also when you know of none, the answer then says how the person gives you one,
    scroll {"by":600} scrolls the page (negative = up; without anything: most of a screen down), {"edge":"top|bottom"}
    jumps to an end, {"selector":"…"} brings an element into view, {"selector":"…","by":400} scrolls INSIDE a
    scrollable element (a list, a dialog); the result says the position and whether the end is reached,
@@ -546,8 +548,9 @@ func (System) PromptDoc() string {
    Useful when a button has no stable id/class. Works in click, type, content, scroll, press, hover and select.
    How to work: navigate first, then orient yourself with content OR screenshot, then act deliberately. Check with
    content where text decides; take a screenshot where the look decides, not after every step. For
-   visual pages (dashboards, canvas) screenshot + read. WAITING: the browser has no webhook — do NOT use the
-   blocked status; end your run with done.
+   visual pages (dashboards, canvas) screenshot + read. WAITING: a page does not
+   wake you when it changes, so do not use the blocked status to wait for one. For a step that a person has to do
+   (a login, a proof of not being a robot) blocked is right, with the correlation_key you were told.
    Reachability: pages only load when their host is on the egress allowlist — if a navigation
    fails, that is often the cause.`
 }

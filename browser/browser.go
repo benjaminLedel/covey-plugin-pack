@@ -125,6 +125,9 @@ func standardSicht() Sicht { return sichten["desktop"] }
 
 var super = &manager{}
 
+// extraOptions are for tests: a site with a certificate of its own.
+var extraOptions []chromedp.ExecAllocatorOption
+
 func init() { target.OnShutdown(super.shutdown) }
 
 // ensureLocked starts the browser on demand (the lock must be held) and
@@ -150,6 +153,7 @@ func (m *manager) ensureLocked() (context.Context, error) {
 		chromedp.Flag("disable-dev-shm-usage", true),
 		chromedp.WindowSize(int(m.sicht.Breite), int(m.sicht.Hoehe)),
 	)
+	opts = append(opts, extraOptions...)
 	if os.Getenv("COVEY_BROWSER_HEADFUL") != "" {
 		// Visible mode (needs an X server/Xvfb) — for the later live-view/takeover
 		// stage. The default stays headless.
