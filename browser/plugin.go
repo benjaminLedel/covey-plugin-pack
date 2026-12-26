@@ -521,6 +521,8 @@ func (System) PromptDoc() string {
    pixels for the one picture where a detail matters — it costs up to nine times as much to read,
    click {"selector":"CSS selector"} clicks the element,
    type {"selector":"CSS selector","text":"…"} types text into a field (never a password: that is what login is for),
+   fill_person {} fills the form that is open in with the details of the person you work for (name, address, phone,
+     e-mail, birth date), once they agreed to it; it says which fields it filled and sends nothing,
    login {} signs you in on the sign-in page that is open, with the login stored for this site, which you do not see;
    call it also when you know of none, the answer then says how the person gives you one,
    scroll {"by":600} scrolls the page (negative = up; without anything: most of a screen down), {"edge":"top|bottom"}
