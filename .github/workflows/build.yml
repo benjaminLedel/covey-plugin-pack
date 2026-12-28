@@ -58,7 +58,7 @@ jobs:
             # package main — programs the catalogue ships, which register with
             # nothing in this binary and cannot be imported at all. A path
             # exclusion would have to be remembered for the next one.
-            for d in $(cd "$GITHUB_WORKSPACE" && go list -f '{{if ne .Name "main"}}{{.ImportPath}}{{end}}' ./... | grep -v '/manifests'); do
+            for d in $(cd "$GITHUB_WORKSPACE" && go list -f '{{if ne .Name "main"}}{{.ImportPath}}{{end}}' ./... | grep -vE '/(manifests|internal)(/|$)'); do
               echo "  _ \"$d\""
             done
             echo ')'
