@@ -526,6 +526,9 @@ func (System) PromptDoc() string {
      e-mail, birth date), once they agreed to it; it says which fields it filled and sends nothing,
    login {} signs you in on the sign-in page that is open, with the login stored for this site, which you do not see;
    call it also when you know of none, the answer then says how the person gives you one,
+   sign_up {} opens an account with the registration form that is open, where the task needs one: fill in everything
+     else first, then call it. A password is made up, filled in and kept for you, and the form is sent; you do not see it.
+     An empty field for the name gets your own address. If the form is refused, correct it and call it again,
    pay {"amount":"23.90","currency":"EUR","purpose":"what is bought","button":"CSS selector of the button that pays"} pays
    by card on the checkout page that is open, within what you may spend: the card is filled in for you and the button
    pressed; you do not see the card. Fill in everything else first, and name the total the page shows; add
