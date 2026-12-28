@@ -24,6 +24,8 @@ type Client struct {
 	Mailbox string
 	Token   string
 	HTTP    *http.Client
+	// Own: the token is the person's (person.go), who is "me" to Graph.
+	Own bool
 }
 
 func NewClient(cfg Config, token string) *Client {
@@ -37,6 +39,9 @@ func NewClient(cfg Config, token string) *Client {
 
 // user is the path prefix of everything the agent owns.
 func (c *Client) user() string {
+	if c.Own {
+		return c.Graph + "/v1.0/me"
+	}
 	return c.Graph + "/v1.0/users/" + url.PathEscape(c.Mailbox)
 }
 
@@ -147,15 +152,26 @@ func graphError(method, u string, status int, data []byte) error {
 	if p, err := url.Parse(u); err == nil {
 		where = p.Path
 	}
-	switch status {
+	return &GraphError{Status: status, Method: method, Where: where, Msg: msg}
+}
+
+// GraphError is a request Graph refused.
+type GraphError struct {
+	Status             int
+	Method, Where, Msg string
+}
+
+func (e *GraphError) Error() string {
+	why := ""
+	switch e.Status {
 	case http.StatusUnauthorized:
-		return fmt.Errorf("graph %s %s: HTTP 401 — the app registration's token was refused (%s)", method, where, msg)
+		why = " — the app registration's token was refused"
 	case http.StatusForbidden:
-		return fmt.Errorf("graph %s %s: HTTP 403 — the app registration lacks the permission for this, or the Exchange scope does not include this mailbox; an operator grants it, retrying does not (%s)", method, where, msg)
+		why = " — the app registration lacks the permission for this, or the Exchange scope does not include this mailbox; an operator grants it, retrying does not"
 	case http.StatusNotFound:
-		return fmt.Errorf("graph %s %s: HTTP 404 — no such item (%s)", method, where, msg)
+		why = " — no such item"
 	}
-	return fmt.Errorf("graph %s %s: HTTP %d (%s)", method, where, status, msg)
+	return fmt.Sprintf("graph %s %s: HTTP %d%s (%s)", e.Method, e.Where, e.Status, why, e.Msg)
 }
 
 // ---------------------------------------------------------------- MAIL

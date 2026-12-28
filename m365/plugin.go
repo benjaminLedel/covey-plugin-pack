@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/benjaminLedel/covey-plugin-sdk/target"
+
+	"github.com/benjaminLedel/covey-plugin-pack/internal/localfile"
 )
 
 // System binds a Microsoft 365 user in as a target system: the agent's own
@@ -431,7 +433,7 @@ var actions = map[string]action{
 		if dest == "" {
 			dest = filepath.Join("m365", filepath.FromSlash(p))
 		}
-		local, err := localPath(ctx, dest)
+		local, err := localfile.Path(ctx, dest)
 		if err != nil {
 			return nil, err
 		}
@@ -458,7 +460,7 @@ var actions = map[string]action{
 			"hint": "The file is in your sandbox now. Office files: python3 with python-docx / openpyxl / python-pptx reads and edits them; put the result back with upload_file."}, nil
 	},
 	"upload_file": func(ctx context.Context, c *Client, in params) (any, error) {
-		local, err := localPath(ctx, in.From)
+		local, err := localfile.Path(ctx, in.From)
 		if err != nil {
 			return nil, err
 		}
@@ -642,7 +644,7 @@ func loadAttachments(ctx context.Context, paths []string) ([]fileAttachment, err
 	var out []fileAttachment
 	var total int64
 	for _, p := range paths {
-		local, err := localPath(ctx, p)
+		local, err := localfile.Path(ctx, p)
 		if err != nil {
 			return nil, err
 		}
@@ -658,27 +660,6 @@ func loadAttachments(ctx context.Context, paths []string) ([]fileAttachment, err
 		out = append(out, fileAttachment{Type: "#microsoft.graph.fileAttachment", Name: filepath.Base(local), ContentType: ctype, ContentBytes: data})
 	}
 	return out, nil
-}
-
-// localPath resolves a sandbox path against the working directory, without a
-// way out through ".." or an absolute path elsewhere.
-func localPath(ctx context.Context, p string) (string, error) {
-	workdir := target.Workdir(ctx)
-	if workdir == "" {
-		return "", fmt.Errorf("no sandbox working directory")
-	}
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return "", fmt.Errorf("local path missing")
-	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(workdir, p)
-	}
-	resolved := filepath.Clean(p)
-	if resolved != workdir && !strings.HasPrefix(resolved, workdir+string(filepath.Separator)) {
-		return "", fmt.Errorf("path %q lies outside the sandbox working directory", p)
-	}
-	return resolved, nil
 }
 
 // cleanRemotePath normalises a path inside a drive and refuses a way up.
