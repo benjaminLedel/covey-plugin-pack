@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -145,6 +146,29 @@ func look[T any](ctx context.Context, a chromedp.Action[T]) (T, error) {
 	return chromedp.Run(run, a)
 }
 
+// still is the picture shown while a card stands on the page: nobody watching
+// is to read it, and the picture is kept and passed on.
+var still struct {
+	// shot is held while a picture is taken, so that none is under way when the
+	// first digit appears.
+	shot sync.Mutex
+	on   bool
+	jpeg []byte
+	meta map[string]any
+}
+
+// freeze keeps showing the last picture until the returned function is called.
+func freeze() func() {
+	still.shot.Lock()
+	defer still.shot.Unlock()
+	still.on = true
+	return func() {
+		still.shot.Lock()
+		defer still.shot.Unlock()
+		still.on = false
+	}
+}
+
 // LiveFrame is a picture of the page the agent has open: a JPEG of the visible
 // area, at most maxWidth pixels wide, and what belongs to it — url, title,
 // width and height of the visible area in CSS pixels (the coordinates
@@ -152,10 +176,20 @@ func look[T any](ctx context.Context, a chromedp.Action[T]) (T, error) {
 // the pointer, and trail, its way in the last seconds: n (counting up), x, y
 // and whether it clicked there.
 //
-// ok is false when no browser is open. Looking never starts one.
+// ok is false when no browser is open. Looking never starts one. While Pay has
+// a card on the page, the last picture before that is given.
 func (System) LiveFrame(ctx context.Context, maxWidth int) (jpeg []byte, meta map[string]any, ok bool, err error) {
+	still.shot.Lock()
+	defer still.shot.Unlock()
 	if _, open := live.context(); !open {
+		still.jpeg, still.meta = nil, nil
 		return nil, nil, false, nil
+	}
+	if still.on {
+		if still.jpeg == nil {
+			return nil, nil, true, errors.New("a payment is being made; there is a picture again in a moment")
+		}
+		return still.jpeg, maps.Clone(still.meta), true, nil
 	}
 	live.mu.Lock()
 	live.looked = time.Now()
@@ -214,6 +248,7 @@ func (System) LiveFrame(ctx context.Context, maxWidth int) (jpeg []byte, meta ma
 		p = point{w / 2, h / 2}
 	}
 	meta["x"], meta["y"], meta["trail"] = p.x, p.y, live.recent()
+	still.jpeg, still.meta = jpeg, maps.Clone(meta)
 	return jpeg, meta, true, nil
 }
 

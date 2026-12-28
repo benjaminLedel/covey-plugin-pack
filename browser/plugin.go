@@ -526,6 +526,10 @@ func (System) PromptDoc() string {
      e-mail, birth date), once they agreed to it; it says which fields it filled and sends nothing,
    login {} signs you in on the sign-in page that is open, with the login stored for this site, which you do not see;
    call it also when you know of none, the answer then says how the person gives you one,
+   pay {"amount":"23.90","currency":"EUR","purpose":"what is bought","button":"CSS selector of the button that pays"} pays
+   by card on the checkout page that is open, within what you may spend: the card is filled in for you and the button
+   pressed; you do not see the card. Fill in everything else first, and name the total the page shows; add
+   "postal_code" (of the billing address) where you know it, some card forms ask for it,
    scroll {"by":600} scrolls the page (negative = up; without anything: most of a screen down), {"edge":"top|bottom"}
    jumps to an end, {"selector":"…"} brings an element into view, {"selector":"…","by":400} scrolls INSIDE a
    scrollable element (a list, a dialog); the result says the position and whether the end is reached,
