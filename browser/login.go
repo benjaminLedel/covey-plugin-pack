@@ -221,6 +221,12 @@ func (System) Login(ctx context.Context,
 		}
 		return out, nil
 	}
+	// gone: the site took the form. The host keeps the session from here on.
+	gone := func(next string) (map[string]any, error) {
+		out, err := result(next)
+		out["form_gone"] = true
+		return out, err
+	}
 	for range loginSteps {
 		switch {
 		case look.Password && !done["password"]:
@@ -263,10 +269,10 @@ func (System) Login(ctx context.Context,
 			return nil, fmt.Errorf("login: %w", err)
 		}
 		if look.Origin != origin {
-			return result("The form was sent and the site went on to another address. Look at the page.")
+			return gone("The form was sent and the site went on to another address. Look at the page.")
 		}
 		if !look.form() && look.Codes == 0 {
-			return result("The form was sent and is gone. Look at the page before you go on.")
+			return gone("The form was sent and is gone. Look at the page before you go on.")
 		}
 	}
 	return result("Look at the page: the form is still there.")

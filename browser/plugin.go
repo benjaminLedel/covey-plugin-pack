@@ -50,7 +50,8 @@ func init() {
    browser:click, …) and can be put under approval individually.
 
 Note: the browser persists across a waking phase (cookies/login are kept) and
-is terminated when the sandbox goes to sleep. The sandbox image must contain
+is terminated when the sandbox goes to sleep. It writes no cookies to disk;
+covey keeps those of the sites an agent signed in to and gives them back. The sandbox image must contain
 chromium (COVEY_BROWSER_CHROME_PATH overrides the path).`,
 	})
 }

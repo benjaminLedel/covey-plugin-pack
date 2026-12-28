@@ -5,7 +5,7 @@
 // Nothing in here is privileged.
 module github.com/benjaminLedel/covey-plugin-pack
 
-go 1.26
+go 1.26.0
 
 // The standard library this module is built against, not a version its
 // consumers need: govulncheck is a hard step in this repository's pipeline and
@@ -21,10 +21,11 @@ require (
 	github.com/emersion/go-message v0.18.2
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/google/uuid v1.6.0
+	golang.org/x/net v0.65.0
 )
 
 require (
 	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260623181947-01eb4420fa68 // indirect
-	golang.org/x/text v0.14.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )
