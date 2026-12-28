@@ -80,6 +80,8 @@ type manager struct {
 	// scale is the device pixel ratio in effect (float bits), readable without
 	// mu for the live view (live.go).
 	scale atomic.Uint64
+	// sessions is asked for what is kept when a browser starts (session.go).
+	sessions func(ctx context.Context) (map[string][]byte, error)
 	// log collects console errors and failed requests until the agent asks.
 	log pageLog
 }
@@ -198,21 +200,36 @@ func (m *manager) ensureLocked() (context.Context, error) {
 		// actions. It is ended via allocCancel/browserCancel (Close), not via an
 		// inherited context.
 		allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
-		browserCtx, browserCancel := chromedp.NewContext(allocCtx)
+		rootCtx, rootCancel := chromedp.NewContext(allocCtx)
 		// An empty run forces the browser to start and binds the initial tab to
 		// the long-lived browserCtx — NOT to a timeout child, whose cancel()
 		// would tear the tab down again right away. A missing Chromium surfaces
 		// here as a clear error (instead of only on the first navigation).
-		if err := chromedp.Do(browserCtx); err != nil {
-			browserCancel()
+		//
+		// The tab is in a browser context of its own, which keeps its cookies and
+		// its storage in memory. Those of the profile the browser starts with
+		// stand in a directory that a shell in the same sandbox can read.
+		err := chromedp.Do(rootCtx)
+		var browserCtx context.Context
+		var browserCancel context.CancelFunc
+		if err == nil {
+			browserCtx, browserCancel = chromedp.NewContext(rootCtx, chromedp.WithNewBrowserContext())
+			if err = chromedp.Do(browserCtx); err != nil {
+				browserCancel()
+			}
+		}
+		if err != nil {
+			rootCancel()
 			allocCancel()
 			fehler = err
 			continue
 		}
-		m.allocCancel, m.browserCtx, m.browserCancel = allocCancel, browserCtx, browserCancel
+		m.allocCancel, m.browserCtx = allocCancel, browserCtx
+		m.browserCancel = func() { browserCancel(); rootCancel() }
 		m.setScale(m.sicht.Skala)
 		live.open(browserCtx)
 		fit.drop()
+		m.restoreLocked()
 		m.afterStartLocked()
 		return m.browserCtx, nil
 	}

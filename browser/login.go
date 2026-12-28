@@ -85,19 +85,29 @@ const loginJS = `function (raw) {
     const found = vis.filter(isName).filter(e => !/search|such|newsletter/.test(hint(e) + ' ' + (e.form ? (e.form.getAttribute('role') || '') + e.form.className + e.form.id : '').toLowerCase()));
     name = found.find(e => auto(e).includes('username')) || (found.length === 1 ? found[0] : null);
   }
-  const has = {password: !!pw, name: !!name, code: codes.length === 1, codes: codes.length, new: pws.length > 0 && !pw, origin: location.origin};
+  const has = {password: !!pw, name: !!name, code: codes.length === 1, codes: codes.length, new: pws.length > 0 && !pw, origin: location.origin,
+    passwords: pws.length, current: pws.some(e => auto(e).includes('current-password'))};
+  // The name of an account that is being opened: what one signs in with later.
+  // It may stand in a step before the password, in no field at all.
+  const before = vis.filter(e => isName(e) && (!pws[0] || e.form === pws[0].form));
+  const fresh = before.find(e => auto(e).includes('username')) || before.find(e => e.type === 'email' || auto(e).includes('email')) || before[0] || null;
+  has.named = !!fresh;
+  has.typed = fresh ? fresh.value.trim() : '';
+  has.max = Math.min(...pws.map(e => e.maxLength > 0 ? e.maxLength : 9999), 9999) % 9999;
   if (op === 'look') return has;
   if (location.origin !== origin) return {moved: true};
-  const field = {password: pw, name: name, code: codes[0]}[op];
-  if (!field) return {};
-  field.focus();
-  if (op === 'name' && field.value === value) return {ok: true};
-  // The setter of the prototype: frameworks that watch a field put one of
-  // their own on the element and would miss the change otherwise.
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
-  field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText'}));
-  field.dispatchEvent(new Event('change', {bubbles: true}));
-  return {ok: field.value === value};
+  const fields = {password: [pw], name: [name], code: [codes[0]], 'new name': [fresh], 'new password': pws}[op].filter(Boolean);
+  if (!fields.length) return {};
+  if (op === 'name' && fields[0].value === value) return fields[0].focus(), {ok: true};
+  for (const field of fields) {
+    field.focus();
+    // The setter of the prototype: frameworks that watch a field put one of
+    // their own on the element and would miss the change otherwise.
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
+    field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText'}));
+    field.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+  return {ok: fields.every(f => f.value === value)};
 }`
 
 // submitJS sends the form the focused field is in, by its own button. false:
@@ -121,6 +131,14 @@ type loginLook struct {
 	Origin   string `json:"origin"`
 	OK       bool   `json:"ok"`
 	Moved    bool   `json:"moved"`
+	// Of a form that opens an account: how many fields for a password, whether
+	// one asks for the one there is, the name's field and what stands in it,
+	// and the most characters a password may have (0: unsaid).
+	Passwords int    `json:"passwords"`
+	Current   bool   `json:"current"`
+	Named     bool   `json:"named"`
+	Typed     string `json:"typed"`
+	Max       int    `json:"max"`
 }
 
 func (l loginLook) form() bool { return l.Password || l.Name || l.Code }
@@ -177,7 +195,7 @@ func (System) Login(ctx context.Context,
 	}
 	switch {
 	case look.New:
-		return nil, errors.New("login: this form sets a new password; it is not a sign-in form")
+		return nil, errors.New("login: this form sets a new password; it is not a sign-in form. To open an account, call sign_up")
 	case !look.form():
 		return nil, errors.New("login: no sign-in form on this page. Open the sign-in page or its dialog first; " +
 			"a form inside a frame of another site cannot be filled in")
@@ -221,6 +239,12 @@ func (System) Login(ctx context.Context,
 		}
 		return out, nil
 	}
+	// gone: the site took the form. The host keeps the session from here on.
+	gone := func(next string) (map[string]any, error) {
+		out, err := result(next)
+		out["form_gone"] = true
+		return out, err
+	}
 	for range loginSteps {
 		switch {
 		case look.Password && !done["password"]:
@@ -263,10 +287,10 @@ func (System) Login(ctx context.Context,
 			return nil, fmt.Errorf("login: %w", err)
 		}
 		if look.Origin != origin {
-			return result("The form was sent and the site went on to another address. Look at the page.")
+			return gone("The form was sent and the site went on to another address. Look at the page.")
 		}
 		if !look.form() && look.Codes == 0 {
-			return result("The form was sent and is gone. Look at the page before you go on.")
+			return gone("The form was sent and is gone. Look at the page before you go on.")
 		}
 	}
 	return result("Look at the page: the form is still there.")

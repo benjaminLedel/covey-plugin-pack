@@ -31,7 +31,10 @@ import (
 // on the SMTP URL sets it explicitly. cc=person@example.com on the SMTP URL
 // (repeatable: ?cc=a@example.com&cc=b@example.com) puts that address in copy of
 // every mail the agent sends — reply and send alike, set once by the
-// installation instead of asked of the agent in its prompt.
+// installation instead of asked of the agent in its prompt. ?checks= on the IMAP
+// URL says that this server checks where every mail comes from (SPF, DKIM,
+// DMARC) and writes the result into it: checks=mailcow for a mailcow server,
+// checks=all for any other. Without it, no sender counts as verified.
 
 // TLS mode of a connection.
 const (
@@ -53,12 +56,50 @@ type Config struct {
 	From     string // sender address (default: username)
 	// Cc is the fixed copy from cc= on the SMTP URL: on every outgoing mail.
 	Cc []string
+	// Checks says how far the server's Authentication-Results can be relied on.
+	Checks string
+}
+
+const (
+	checksNone    = ""
+	checksAll     = "all"
+	checksMailcow = "mailcow"
+)
+
+// url is the email_url for these two endpoints.
+func (c Config) url(mailcow bool) string {
+	schemes := map[string][2]string{tlsImplicit: {"imaps", "smtps"}, tlsStartTLS: {"imap", "smtp"}, tlsNone: {"imap+insecure", "smtp+insecure"}}
+	in := schemes[c.IMAPTLS][0] + "://" + c.IMAPAddr
+	if mailcow {
+		in += "?checks=" + checksMailcow
+	}
+	return in + " " + schemes[c.SMTPTLS][1] + "://" + c.SMTPAddr
 }
 
 // ParseConfig decomposes the brokered credential into the mail configuration.
 func ParseConfig(cred target.Credential) (Config, error) {
+	cfg, err := parseEndpoints(cred.BaseURL)
+	if err != nil {
+		return Config{}, err
+	}
+	user, pass, ok := strings.Cut(cred.Token, ":")
+	if !ok || user == "" || pass == "" {
+		return Config{}, fmt.Errorf("email_token has to be %q", "user:password")
+	}
+	cfg.Username, cfg.Password = user, pass
+	if cfg.From == "" {
+		cfg.From = user
+	}
+	if !strings.Contains(cfg.From, "@") {
+		return Config{}, fmt.Errorf("sender address unknown: the login %q is not a mail address — append ?from=agent@example.com to the SMTP URL", cfg.From)
+	}
+	return cfg, nil
+}
+
+// parseEndpoints reads email_url alone: where the server is, without an account.
+func parseEndpoints(baseURL string) (Config, error) {
 	var cfg Config
-	raw := strings.TrimSpace(strings.NewReplacer(";", " ", ",", " ").Replace(cred.BaseURL))
+	raw := strings.TrimSpace(strings.NewReplacer(";", " ", ",", " ").Replace(baseURL))
 	if raw != "" && !strings.Contains(raw, "://") {
 		// Shorthand: only the mail server host → standard setup on that same
 		// host (IMAP TLS 993 + SMTP submission/STARTTLS 587). Ports, TLS modes
@@ -102,6 +143,12 @@ func ParseConfig(cred target.Credential) (Config, error) {
 		}
 		if isIMAP {
 			cfg.IMAPAddr, cfg.IMAPHost, cfg.IMAPTLS = net.JoinHostPort(host, port), host, mode
+			switch c := u.Query().Get("checks"); c {
+			case checksNone, checksAll, checksMailcow:
+				cfg.Checks = c
+			default:
+				return Config{}, fmt.Errorf("email_url: checks=%q is unknown (expected %s or %s)", c, checksAll, checksMailcow)
+			}
 		} else {
 			cfg.SMTPAddr, cfg.SMTPHost, cfg.SMTPTLS = net.JoinHostPort(host, port), host, mode
 			if from := u.Query().Get("from"); from != "" {
@@ -119,17 +166,6 @@ func ParseConfig(cred target.Credential) (Config, error) {
 	if cfg.IMAPAddr == "" || cfg.SMTPAddr == "" {
 		return Config{}, fmt.Errorf("email_url has to contain an IMAP AND an SMTP endpoint, e.g. %q",
 			"imaps://imap.example.com:993 smtp://smtp.example.com:587")
-	}
-	user, pass, ok := strings.Cut(cred.Token, ":")
-	if !ok || user == "" || pass == "" {
-		return Config{}, fmt.Errorf("email_token has to be %q", "user:password")
-	}
-	cfg.Username, cfg.Password = user, pass
-	if cfg.From == "" {
-		cfg.From = user
-	}
-	if !strings.Contains(cfg.From, "@") {
-		return Config{}, fmt.Errorf("sender address unknown: the login %q is not a mail address — append ?from=agent@example.com to the SMTP URL", cfg.From)
 	}
 	return cfg, nil
 }

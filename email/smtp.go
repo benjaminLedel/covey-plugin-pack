@@ -27,6 +27,8 @@ type outgoing struct {
 	Body       string
 	InReplyTo  string
 	References []string
+	// MessageID names the mail; empty: a random one.
+	MessageID string
 }
 
 // buildMessage serializes the message as RFC-5322 text: UTF-8 subject by
@@ -46,7 +48,10 @@ func buildMessage(o outgoing, now time.Time) []byte {
 	header("Cc", strings.Join(o.Cc, ", "))
 	header("Subject", mime.QEncoding.Encode("utf-8", sanitizeHeader(o.Subject)))
 	header("Date", now.Format(time.RFC1123Z))
-	header("Message-ID", fmt.Sprintf("<%s@%s>", uuid.NewString(), fromDomain))
+	if o.MessageID == "" {
+		o.MessageID = fmt.Sprintf("<%s@%s>", uuid.NewString(), fromDomain)
+	}
+	header("Message-ID", o.MessageID)
 	header("In-Reply-To", sanitizeHeader(o.InReplyTo))
 	header("References", sanitizeHeader(strings.Join(o.References, " ")))
 	header("MIME-Version", "1.0")
@@ -93,6 +98,7 @@ func dialSMTP(cfg Config) (*smtp.Client, error) {
 
 // sendMail delivers the message to the SMTP server.
 func sendMail(cfg Config, o outgoing) error {
+	o.MessageID = newMessageID(cfg)
 	msg := buildMessage(o, time.Now())
 	rcpts := append(append([]string{}, o.To...), o.Cc...)
 

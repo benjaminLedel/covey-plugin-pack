@@ -50,7 +50,8 @@ func init() {
    browser:click, …) and can be put under approval individually.
 
 Note: the browser persists across a waking phase (cookies/login are kept) and
-is terminated when the sandbox goes to sleep. The sandbox image must contain
+is terminated when the sandbox goes to sleep. It writes no cookies to disk;
+covey keeps those of the sites an agent signed in to and gives them back. The sandbox image must contain
 chromium (COVEY_BROWSER_CHROME_PATH overrides the path).`,
 	})
 }
@@ -525,6 +526,13 @@ func (System) PromptDoc() string {
      e-mail, birth date), once they agreed to it; it says which fields it filled and sends nothing,
    login {} signs you in on the sign-in page that is open, with the login stored for this site, which you do not see;
    call it also when you know of none, the answer then says how the person gives you one,
+   sign_up {} opens an account with the registration form that is open, where the task needs one: fill in everything
+     else first, then call it. A password is made up, filled in and kept for you, and the form is sent; you do not see it.
+     An empty field for the name gets your own address. If the form is refused, correct it and call it again,
+   pay {"amount":"23.90","currency":"EUR","purpose":"what is bought","button":"CSS selector of the button that pays"} pays
+   by card on the checkout page that is open, within what you may spend: the card is filled in for you and the button
+   pressed; you do not see the card. Fill in everything else first, and name the total the page shows; add
+   "postal_code" (of the billing address) where you know it, some card forms ask for it,
    scroll {"by":600} scrolls the page (negative = up; without anything: most of a screen down), {"edge":"top|bottom"}
    jumps to an end, {"selector":"…"} brings an element into view, {"selector":"…","by":400} scrolls INSIDE a
    scrollable element (a list, a dialog); the result says the position and whether the end is reached,
