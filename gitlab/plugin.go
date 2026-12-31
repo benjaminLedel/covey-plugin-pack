@@ -1201,10 +1201,15 @@ var aktionen = map[string]aktion{
 		if in.ProjectID == 0 || in.MRIID == 0 {
 			return nil, fmt.Errorf("project_id or mr_iid missing")
 		}
-		if err := gc.ApproveMR(ctx, in.ProjectID, in.MRIID); err != nil {
+		already, err := gc.ApproveMR(ctx, in.ProjectID, in.MRIID)
+		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"approved": true, "mr_iid": in.MRIID}, nil
+		out := map[string]any{"approved": true, "mr_iid": in.MRIID}
+		if already {
+			out["already_approved"] = true
+		}
+		return out, nil
 	},
 	"merge_mr": func(ctx context.Context, gc *Client, in aktionsParams) (any, error) {
 		if in.ProjectID == 0 || in.MRIID == 0 {

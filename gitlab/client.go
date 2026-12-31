@@ -118,6 +118,14 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("gitlab %s %s: HTTP %d%s: %.300s", e.Method, e.Path, e.Status, e.Hint, e.Body)
 }
 
+// CredentialRejected tells the host whether GitLab refused the token. Asked
+// before anything is read out of the text, because "HTTP 401" stands in both:
+// the approve endpoint's "not permitted" would otherwise mark a working token
+// as rejected and alarm a person.
+func (e *APIError) CredentialRejected() bool {
+	return e.Status == http.StatusUnauthorized && !isMergeRequestDecision(e.Path)
+}
+
 // notFound reports whether an error is GitLab's 404.
 func notFound(err error) bool {
 	var apiErr *APIError
@@ -1064,9 +1072,21 @@ func (c *Client) SetMRReviewer(ctx context.Context, projectID, mrIID int, review
 // "feature tested, all green" — the merging itself stays with the human. If
 // approval is not enabled in the project, GitLab reports an error; the
 // confirming comment_mr then suffices.
-func (c *Client) ApproveMR(ctx context.Context, projectID, mrIID int) error {
-	return c.do(ctx, http.MethodPost,
+//
+// GitLab answers a second approval by the same user with a 401. What was asked
+// for is then the case, so it is no error: already says that the approval was
+// on record before.
+func (c *Client) ApproveMR(ctx context.Context, projectID, mrIID int) (already bool, err error) {
+	err = c.do(ctx, http.MethodPost,
 		fmt.Sprintf("/projects/%d/merge_requests/%d/approve", projectID, mrIID), nil, nil)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
+		return false, err
+	}
+	if a, aerr := c.GetMRApprovals(ctx, projectID, mrIID); aerr == nil && a.UserHasApproved {
+		return true, nil
+	}
+	return false, err
 }
 
 // GetMRApprovals — GET /projects/{id}/merge_requests/{iid}/approvals: who has
