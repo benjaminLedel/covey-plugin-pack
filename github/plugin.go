@@ -154,6 +154,10 @@ func (System) HasWorkKind(ctx context.Context, cred target.Credential, kind stri
 // piece of feedback means work (reported defects) or only information (an
 // approval) is thus decided by the agent and not by the gate.
 func (System) HasWorkSigned(ctx context.Context, cred target.Credential, kind string) (bool, string, error) {
+	return workCheck{}.check(ctx, cred, kind)
+}
+
+func (check workCheck) check(ctx context.Context, cred target.Credential, kind string) (bool, string, error) {
 	gc := newClientFor(cred)
 	var (
 		waiting []string
@@ -161,21 +165,21 @@ func (System) HasWorkSigned(ctx context.Context, cred target.Credential, kind st
 	)
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "issues", "issue":
-		waiting, err = issueWorkPending(ctx, gc, false)
+		waiting, err = check.issueWorkPending(ctx, gc, false)
 	case "issues:assigned", "issue:assigned", "assigned":
-		waiting, err = issueWorkPending(ctx, gc, true)
+		waiting, err = check.issueWorkPending(ctx, gc, true)
 	// "mr" is accepted as an alias so that a playbook carried over from GitLab
 	// does not silently gate on nothing.
 	case "pr", "prs", "pull", "pulls", "mr", "mrs":
-		waiting, err = pullReviewPending(ctx, gc, false)
+		waiting, err = check.pullReviewPending(ctx, gc, false)
 	case "review", "reviews":
-		waiting, err = pullReviewPending(ctx, gc, true)
+		waiting, err = check.pullReviewPending(ctx, gc, true)
 	default:
 		// Without a sub-scope both count — issues AND one's own review loop.
-		waiting, err = issueWorkPending(ctx, gc, false)
+		waiting, err = check.issueWorkPending(ctx, gc, false)
 		if err == nil {
 			var prs []string
-			if prs, err = pullReviewPending(ctx, gc, false); err == nil {
+			if prs, err = check.pullReviewPending(ctx, gc, false); err == nil {
 				waiting = append(waiting, prs...)
 			}
 		}
@@ -202,9 +206,8 @@ const issueMaxCommentChecks = 30
 // then the first triage is outstanding). If the bot wrote last, the issue rests
 // until someone answers.
 //
-// The contract that follows: an agent that has worked on an issue must comment
-// there. A silent run counts as "not yet worked on" and wakes again.
-func issueWorkPending(ctx context.Context, gc *Client, assignedOnly bool) ([]string, error) {
+// A reply that crossed the bot's own comment is an exception (see addThread).
+func (check workCheck) issueWorkPending(ctx context.Context, gc *Client, assignedOnly bool) ([]string, error) {
 	issues, err := gc.ListIssues(ctx, "", "open", "", "", "", assignedOnly)
 	if err != nil {
 		return nil, err
@@ -240,10 +243,8 @@ func issueWorkPending(ctx context.Context, gc *Client, assignedOnly bool) ([]str
 		if err != nil {
 			return nil, err
 		}
-		if lastCommentIsMine(comments, me.Login) {
-			continue // already answered — rests until someone replies to it
-		}
-		waiting = append(waiting, threadSig("issue", i.Repo, i.Number, comments, ""))
+		key := fmt.Sprintf("issue:%s#%d", i.Repo, i.Number)
+		waiting = check.addThread(waiting, key, comments, "", me.Login, false)
 	}
 	return waiting, nil
 }
@@ -262,7 +263,7 @@ const pullMaxChecks = 30
 // push as a comment in the thread. Without the SHA a developer's answer to a
 // review would settle the PR for good — the reviewer would never learn of the
 // commit that followed it.
-func pullReviewPending(ctx context.Context, gc *Client, asReviewer bool) ([]string, error) {
+func (check workCheck) pullReviewPending(ctx context.Context, gc *Client, asReviewer bool) ([]string, error) {
 	var (
 		items []Issue
 		err   error
@@ -296,18 +297,10 @@ func pullReviewPending(ctx context.Context, gc *Client, asReviewer bool) ([]stri
 		if err != nil {
 			return nil, err
 		}
-		if asReviewer {
-			// As reviewer: the PR waits until the bot has reviewed the CURRENT
-			// state. That the requested review still stands is GitHub's own
-			// statement — it clears the request once a review is submitted, and
-			// a new push asks for it afresh.
-			if !isRequestedReviewer(pr, me.Login) && lastCommentIsMine(comments, me.Login) {
-				continue
-			}
-		} else if lastCommentIsMine(comments, me.Login) {
-			continue // the bot answered last — it is somebody else's turn
-		}
-		waiting = append(waiting, threadSig("pull", it.Repo, it.Number, comments, pr.Head.SHA))
+		// An outstanding review request counts even when the bot wrote last.
+		requested := asReviewer && isRequestedReviewer(pr, me.Login)
+		key := fmt.Sprintf("pull:%s#%d", it.Repo, it.Number)
+		waiting = check.addThread(waiting, key, comments, pr.Head.SHA, me.Login, requested)
 	}
 	return waiting, nil
 }
@@ -336,24 +329,6 @@ func lastCommentIsMine(comments []Comment, me string) bool {
 		}
 	}
 	return strings.EqualFold(last.User.Login, me)
-}
-
-// threadSig describes a waiting item in such a way that the description changes
-// exactly when something new has happened there: the repository, the number,
-// the highest comment id of the thread and — for pull requests — the head SHA,
-// so that a push counts as news too.
-func threadSig(kind, repo string, number int, comments []Comment, headSHA string) string {
-	var last int64
-	for _, c := range comments {
-		if c.ID > last {
-			last = c.ID
-		}
-	}
-	sig := fmt.Sprintf("%s:%s#%d@%d", kind, repo, number, last)
-	if headSHA != "" {
-		sig += "+" + headSHA[:min(len(headSHA), 12)]
-	}
-	return sig
 }
 
 // workSig condenses the waiting items into a stable signature. Sorted, because
